@@ -1,0 +1,157 @@
+import SwiftUI
+import AppKit
+import UniformTypeIdentifiers
+
+// MARK: Write
+
+struct WriteView: View {
+    let notebook: Notebook
+    @EnvironmentObject var store: AppStore
+    @State var task = ""
+    @State var words = 400
+    @State var useStyle = true
+    @State var useMaster = true
+
+    let templates = [
+        QuickAction(title: "Literature review section", icon: "books.vertical", prompt: "Write a literature review section that synthesizes what these sources say about "),
+        QuickAction(title: "Problem statement", icon: "exclamationmark.bubble", prompt: "Write a problem statement, grounded in these sources, about "),
+        QuickAction(title: "Summary of the evidence", icon: "list.bullet.rectangle", prompt: "Write an academic summary of the evidence these sources provide on "),
+        QuickAction(title: "Critique of methods", icon: "magnifyingglass", prompt: "Write a critical evaluation of the methods and limitations of the studies in these sources, focusing on "),
+    ]
+
+    var streamingHere: StreamState? {
+        if let s = store.streaming, s.notebookId == notebook.id, s.mode == "write" { return s }
+        return nil
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text("What should I write?").font(.headline)
+                    Spacer()
+                    Menu("Templates") {
+                        ForEach(templates) { t in Button(t.title) { task = t.prompt } }
+                    }
+                    .fixedSize()
+                }
+                TextEditor(text: $task)
+                    .font(.body)
+                    .frame(height: 84)
+                    .padding(4)
+                    .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
+                HStack(spacing: 14) {
+                    Stepper("About \(words) words", value: $words, in: 100...3000, step: 100).fixedSize()
+                    Toggle("In my style", isOn: $useStyle)
+                        .disabled(store.styleSamples.isEmpty)
+                        .help(store.styleSamples.isEmpty ? "Add writing samples under My Writing Style first." : "Uses your style guide, measured style, and excerpts.")
+                    Toggle("Master prompt", isOn: $useMaster)
+                    Spacer()
+                    if streamingHere != nil {
+                        Button("Stop") { store.cancelStreaming() }
+                    }
+                    Button("Write draft") {
+                        store.write(task: task, words: words, useStyle: useStyle && !store.styleSamples.isEmpty, useMaster: useMaster)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .disabled(task.trimmed.isEmpty || store.isBusy)
+                }
+                .toggleStyle(.checkbox)
+            }
+            .padding(12)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading) {
+                    if let s = streamingHere {
+                        StreamingView(text: s.text, thinking: s.thinking)
+                    } else if let r = store.writeResults[notebook.id] {
+                        AnswerCard(message: r,
+                                   onSaveNote: { store.saveAsNote(title: String(task.prefix(60)), message: r) },
+                                   onExport: { store.exportDocx(title: String(task.prefix(60)), message: r) },
+                                   onGoogle: { store.createGoogleDoc(title: String(task.prefix(60)), message: r) })
+                    } else {
+                        Text("Drafts use only this OpenBook's sources and active gems, are checked against the sources, and are scored against your writing style.")
+                            .foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity)
+                            .padding(.top, 30)
+                    }
+                }
+                .padding(16)
+            }
+        }
+    }
+}
+
+// MARK: Notes
+
+struct NotesView: View {
+    let notebook: Notebook
+    @EnvironmentObject var store: AppStore
+    @State var selectedId: String?
+    @State var title = ""
+    @State var content = ""
+
+    var body: some View {
+        HSplitView {
+            VStack(spacing: 0) {
+                List(selection: $selectedId) {
+                    ForEach(store.notes) { n in
+                        VStack(alignment: .leading) {
+                            Text(n.title.isEmpty ? "Untitled note" : n.title).lineLimit(1)
+                            Text(n.created.formatted(date: .abbreviated, time: .shortened)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        .tag(n.id)
+                    }
+                }
+                HStack {
+                    Button { selectedId = store.addNote(title: "New note", content: "") } label: { Image(systemName: "plus") }
+                    Button {
+                        if let id = selectedId { store.deleteNote(id); selectedId = nil }
+                    } label: { Image(systemName: "minus") }
+                    .disabled(selectedId == nil)
+                    Spacer()
+                }
+                .buttonStyle(.borderless)
+                .padding(6)
+            }
+            .frame(minWidth: 200, idealWidth: 230, maxWidth: 320)
+            Group {
+                if let id = selectedId, store.notes.contains(where: { $0.id == id }) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        TextField("Title", text: $title).font(.title3).textFieldStyle(.plain)
+                        Divider()
+                        TextEditor(text: $content).font(.body)
+                        HStack {
+                            Spacer()
+                            Button("Copy") { copyToPasteboard(content) }
+                            Button("Export .docx") { store.exportDocx(title: title, text: content, references: []) }
+                            Button("Google Doc") { store.createGoogleDoc(title: title, text: content, references: []) }
+                            Button("Save") { store.updateNote(id, title: title, content: content) }.keyboardShortcut("s")
+                        }
+                    }
+                    .padding(12)
+                } else {
+                    Text("Select or create a note. Answers and drafts can be saved here with \"Save as note\".")
+                        .foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                }
+            }
+            .frame(minWidth: 320)
+        }
+        .onChange(of: selectedId) { old, new in
+            if let old, store.notes.contains(where: { $0.id == old }) { store.updateNote(old, title: title, content: content) }
+            load(new)
+        }
+        .onDisappear {
+            if let id = selectedId { store.updateNote(id, title: title, content: content) }
+        }
+    }
+
+    func load(_ id: String?) {
+        if let id, let n = store.notes.first(where: { $0.id == id }) {
+            title = n.title
+            content = n.content
+        }
+    }
+}
