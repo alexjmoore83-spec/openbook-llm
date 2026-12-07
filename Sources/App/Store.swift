@@ -8,6 +8,7 @@ enum SidebarItem: Hashable {
     case notebook(String)
     case gems
     case style
+    case settings
 }
 
 struct IngestJob: Identifiable, Hashable {
@@ -83,6 +84,12 @@ final class AppStore: ObservableObject {
     func openLibrary() throws {
         let d = try Database(path: LibraryPaths.database.path)
         try d.exec(Database.schema)
+        for sql in ["ALTER TABLE sources ADD COLUMN ref TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE notebooks ADD COLUMN cite_style TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE notebooks ADD COLUMN model TEXT NOT NULL DEFAULT ''",
+                    "ALTER TABLE notebooks ADD COLUMN thinking TEXT NOT NULL DEFAULT 'off'"] {
+            try? d.exec(sql)
+        }
         db = d
         seedProviders()
         seedGems()
@@ -132,7 +139,7 @@ final class AppStore: ObservableObject {
         ((try? db.query("SELECT * FROM notebooks ORDER BY updated DESC, created DESC")) ?? []).map { r in
             Notebook(id: r.str("id"), name: r.str("name"), about: r.str("about"), color: r.int("color"), symbol: r.str("symbol"),
                      created: r.date("created"), updated: r.date("updated"), providerId: r.optStr("provider_id"),
-                     model: r.str("model"), thinking: r.optStr("thinking") ?? "off", outside: r.bool("outside"))
+                     model: r.str("model"), thinking: r.optStr("thinking") ?? "off", outside: r.bool("outside"), citeStyle: r.str("cite_style"))
         }
     }
 
@@ -210,7 +217,7 @@ final class AppStore: ObservableObject {
     func loadSources(_ nbId: String) -> [Source] {
         ((try? db.query("SELECT * FROM sources WHERE notebook_id=? ORDER BY added", [.text(nbId)])) ?? []).map { r in
             Source(id: r.str("id"), notebookId: r.str("notebook_id"), title: r.str("title"), kind: r.str("kind"), origin: r.str("origin"),
-                   added: r.date("added"), words: r.int("words"), enabled: r.bool("enabled"), authors: r.str("authors"), year: r.str("year"), doi: r.str("doi"))
+                   added: r.date("added"), words: r.int("words"), enabled: r.bool("enabled"), authors: r.str("authors"), year: r.str("year"), doi: r.str("doi"), ref: JSON.decode(RefMeta.self, r.optStr("ref")))
         }
     }
 
@@ -239,8 +246,48 @@ final class AppStore: ObservableObject {
     }
 
     func updateSourceMeta(_ s: Source) {
-        try? db.run("UPDATE sources SET title=?, authors=?, year=?, doi=? WHERE id=?", [.text(s.title.trimmed), .text(s.authors.trimmed), .text(s.year.trimmed), .text(s.doi.trimmed), .text(s.id)])
+        let refJSON = s.ref.flatMap { JSON.encode($0) } ?? ""
+        let title = (s.ref?.title.trimmed.isEmpty == false) ? s.ref!.title.trimmed : s.title.trimmed
+        try? db.run("UPDATE sources SET title=?, ref=?, doi=? WHERE id=?", [.text(title), .text(refJSON), .text(s.ref?.doi ?? s.doi), .text(s.id)])
         refreshSources()
+    }
+
+    // MARK: Citation style
+
+    var defaultCiteStyle: CitationStyle { CitationStyle(rawValue: kv("cite_style") ?? "") ?? .apa7 }
+
+    func citationStyle(for nb: Notebook?) -> CitationStyle {
+        if let raw = nb?.citeStyle, let st = CitationStyle(rawValue: raw) { return st }
+        return defaultCiteStyle
+    }
+
+    func setCiteStyle(_ nbId: String, _ style: CitationStyle) {
+        try? db.run("UPDATE notebooks SET cite_style=? WHERE id=?", [.text(style.rawValue), .text(nbId)])
+        notebooks = loadNotebooks()
+    }
+
+    func setDefaultCiteStyle(_ style: CitationStyle) {
+        setKV("cite_style", style.rawValue)
+        objectWillChange.send()
+    }
+
+    /// Formats the reference list for the sources actually cited in an answer.
+    func buildReferences(report: VerificationReport, passages: [PassageRef], notebookId: String) -> (CitationStyle, [String]) {
+        let style = citationStyle(for: notebooks.first { $0.id == notebookId })
+        let used = Set(report.labelStatus.keys)
+        var byId: [String: Source] = [:]
+        for src in loadSources(notebookId) { byId[src.id] = src }
+        var seen = Set<String>()
+        var items: [(Int, String, String)] = []
+        for p in passages where used.contains(p.label) && !seen.contains(p.sourceId) {
+            seen.insert(p.sourceId)
+            guard let src = byId[p.sourceId] else { continue }
+            let n = p.number ?? 0
+            let entry = CiteFormatter.reference(src.meta, style: style, number: n)
+            items.append((n, entry.lowercased(), entry))
+        }
+        let sorted = style == .ieee ? items.sorted { $0.0 < $1.0 } : items.sorted { $0.1 < $1.1 }
+        return (style, sorted.map { $0.2 })
     }
 
     func addFiles(_ urls: [URL]) {
@@ -302,11 +349,15 @@ final class AppStore: ObservableObject {
                     embs.append(Embedder.shared.vector(d.text)?.data)
                     if i % 200 == 199 { await self?.setJobStatus(job.id, "Indexing \(i + 1) of \(drafts.count)...") }
                 }
+                await self?.setJobStatus(job.id, "Finding the full reference...")
+                let ref = doc.kind == "text" ? nil : await RefFinder.identify(doc)
+                let finalTitle = (ref?.title.trimmed.isEmpty == false) ? ref!.title.trimmed : doc.title
+                let refJSON = ref.flatMap { JSON.encode($0) } ?? ""
                 let now = Date().timeIntervalSince1970
                 let finalOrigin = storedOrigin
                 try database.transaction {
-                    try database.run("INSERT INTO sources(id,notebook_id,title,kind,origin,added,words,enabled) VALUES(?,?,?,?,?,?,?,1)",
-                                     [.text(sid), .text(notebookId), .text(doc.title), .text(doc.kind), .text(finalOrigin), .double(now), .int(Int64(doc.words))])
+                    try database.run("INSERT INTO sources(id,notebook_id,title,kind,origin,added,words,enabled,ref,doi) VALUES(?,?,?,?,?,?,?,1,?,?)",
+                                     [.text(sid), .text(notebookId), .text(finalTitle), .text(doc.kind), .text(finalOrigin), .double(now), .int(Int64(doc.words)), .text(refJSON), .text(ref?.doi ?? "")])
                     for (i, d) in drafts.enumerated() {
                         try database.run("INSERT INTO chunks(source_id,notebook_id,ord,page,text,emb) VALUES(?,?,?,?,?,?)",
                                          [.text(sid), .text(notebookId), .int(Int64(i)), .int(Int64(d.page)), .text(d.text), embs[i].map { .blob($0) } ?? .null])
@@ -418,13 +469,18 @@ final class AppStore: ObservableObject {
                 ? try SearchIndex.shared.coverage(notebookId: nbId, maxChunks: k, db: database)
                 : try SearchIndex.shared.search(notebookId: nbId, query: query, k: k, db: database)
         }.value
+        let style = citationStyle(for: notebooks.first { $0.id == nbId })
+        var numbers: [String: Int] = [:]
+        for h in hits where numbers[h.sourceId] == nil { numbers[h.sourceId] = numbers.count + 1 }
         var out: [PassageRef] = []
         var total = 0
         for h in hits {
             if total > 80_000 { break }
             total += h.text.count
             let s = byId[h.sourceId]
-            out.append(PassageRef(label: "S\(out.count + 1)", sourceId: h.sourceId, sourceTitle: s?.title ?? "Source", page: h.page, text: h.text, citeAs: s?.citeAs))
+            let n = numbers[h.sourceId] ?? 0
+            out.append(PassageRef(label: "S\(out.count + 1)", sourceId: h.sourceId, sourceTitle: s?.title ?? "Source", page: h.page, text: h.text,
+                                  citeAs: s?.citeAs(style, number: n), number: n))
         }
         return out
     }
@@ -513,7 +569,9 @@ final class AppStore: ObservableObject {
             let raw = try await self.streamCollect(r, system: Prompts.chatSystem(outside: nb.outside, gems: gemsNow), messages: msgs,
                                                    maxTokens: coverage ? 6000 : 3000, notebookId: nb.id, mode: "chat")
             let (answer, report) = Verifier.verify(raw: raw, passages: passages)
-            return (answer, AnswerMeta(passages: passages, report: report, provider: r.provider.name, model: r.model, mode: "chat", style: nil))
+            let refs = self.buildReferences(report: report, passages: passages, notebookId: nb.id)
+            return (answer, AnswerMeta(passages: passages, report: report, provider: r.provider.name, model: r.model, mode: "chat", style: nil,
+                                       references: refs.1, citeStyle: refs.0.rawValue))
         }, completion: { [unowned self] answer, meta in
             let m = ChatMessage(id: newID(), notebookId: nb.id, chatId: chatId, role: "assistant", content: answer, created: Date(), meta: meta)
             self.saveMessage(m)
@@ -532,7 +590,7 @@ final class AppStore: ObservableObject {
             let passages = try await self.retrieve(nb.id, query: t, k: 20, coverage: false)
             guard !passages.isEmpty else { return (AppStore.noSourcesText, nil) }
             let style = useStyle ? self.styleBlock() : nil
-            let system = Prompts.writeSystem(master: useMaster ? self.masterPrompt : nil, style: style, gems: gemsNow)
+            let system = Prompts.writeSystem(master: useMaster ? self.masterPrompt : nil, style: style, gems: gemsNow, citeStyle: self.citationStyle(for: nb))
             let raw = try await self.streamCollect(r, system: system, messages: [LLMMessage(role: "user", content: Prompts.writeUser(task: t, words: words, passages: passages))],
                                                    maxTokens: max(3000, min(16000, words * 4)), notebookId: nb.id, mode: "write")
             let (answer, report) = Verifier.verify(raw: raw, passages: passages)
@@ -540,7 +598,9 @@ final class AppStore: ObservableObject {
             if useStyle, let am = self.authorMetrics {
                 score = Style.score(draft: Style.metrics(Verifier.cleanText(answer)), author: am)
             }
-            return (answer, AnswerMeta(passages: passages, report: report, provider: r.provider.name, model: r.model, mode: "write", style: score))
+            let refs = self.buildReferences(report: report, passages: passages, notebookId: nb.id)
+            return (answer, AnswerMeta(passages: passages, report: report, provider: r.provider.name, model: r.model, mode: "write", style: score,
+                                       references: refs.1, citeStyle: refs.0.rawValue))
         }, completion: { [unowned self] answer, meta in
             self.writeResults[nb.id] = ChatMessage(id: newID(), notebookId: nb.id, chatId: "", role: "assistant", content: answer, created: Date(), meta: meta)
         })
@@ -843,22 +903,13 @@ final class AppStore: ObservableObject {
     // MARK: Export and Google
 
     func referenceEntries(for message: ChatMessage) -> [String] {
-        guard let meta = message.meta, let nb = currentNotebook else { return [] }
-        let used = Set(meta.report.labelStatus.keys)
-        let ids = Set(meta.passages.filter { used.contains($0.label) }.map { $0.sourceId })
-        return loadSources(nb.id).filter { ids.contains($0.id) }.map { s -> String in
-            let names = APA.surnames(s.authors)
-            var entry = names.isEmpty ? "" : names.joined(separator: ", ") + ". "
-            entry += s.year.trimmed.isEmpty ? "(n.d.). " : "(\(s.year.trimmed)). "
-            entry += "*\(s.title)*."
-            if !s.doi.trimmed.isEmpty {
-                let d = s.doi.trimmed
-                entry += " " + (d.lowercased().hasPrefix("http") ? d : "https://doi.org/" + d)
-            } else if s.origin.hasPrefix("http") {
-                entry += " " + s.origin
-            }
-            return entry
-        }.sorted()
+        guard let meta = message.meta else { return [] }
+        if let refs = meta.references { return refs }
+        return buildReferences(report: meta.report, passages: meta.passages, notebookId: message.notebookId).1
+    }
+
+    func referencesHeading(for message: ChatMessage) -> String {
+        (CitationStyle(rawValue: message.meta?.citeStyle ?? "") ?? citationStyle(for: currentNotebook)).referencesHeading
     }
 
     private func fileSafe(_ s: String) -> String {
@@ -867,16 +918,16 @@ final class AppStore: ObservableObject {
     }
 
     func exportDocx(title: String, message: ChatMessage) {
-        exportDocx(title: title, text: Verifier.cleanText(message.content), references: referenceEntries(for: message))
+        exportDocx(title: title, text: Verifier.cleanText(message.content), references: referenceEntries(for: message), heading: referencesHeading(for: message))
     }
 
-    func exportDocx(title: String, text: String, references: [String]) {
+    func exportDocx(title: String, text: String, references: [String], heading: String = "References") {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = fileSafe(title) + ".docx"
         panel.allowedContentTypes = [UTType(filenameExtension: "docx") ?? .data]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            try DocxExporter.docx(title: title, body: text, references: references).write(to: url)
+            try DocxExporter.docx(title: title, body: text, references: references, heading: heading).write(to: url)
             statusMessage = "Saved \(url.lastPathComponent)"
             NSWorkspace.shared.activateFileViewerSelecting([url])
         } catch {
@@ -885,19 +936,35 @@ final class AppStore: ObservableObject {
     }
 
     func createGoogleDoc(title: String, message: ChatMessage) {
-        createGoogleDoc(title: title, text: Verifier.cleanText(message.content), references: referenceEntries(for: message))
+        createGoogleDoc(title: title, text: Verifier.cleanText(message.content), references: referenceEntries(for: message), heading: referencesHeading(for: message))
     }
 
-    func createGoogleDoc(title: String, text: String, references: [String]) {
+    func createGoogleDoc(title: String, text: String, references: [String], heading: String = "References") {
+        let name = fileSafe(title)
+        let data: Data
+        do { data = try DocxExporter.docx(title: title, body: text, references: references, heading: heading) } catch {
+            errorMessage = error.localizedDescription
+            return
+        }
         guard googleEmail != nil else {
-            errorMessage = "Connect your Google account in Settings > Google first."
+            // Free path without signing in: save a Word file and open Google Drive, which converts it into a Google Doc.
+            let dir = FileManager.default.urls(for: .downloadsDirectory, in: .userDomainMask)[0]
+            var url = dir.appendingPathComponent(name + ".docx")
+            var i = 2
+            while FileManager.default.fileExists(atPath: url.path) { url = dir.appendingPathComponent("\(name) \(i).docx"); i += 1 }
+            do {
+                try data.write(to: url)
+                NSWorkspace.shared.activateFileViewerSelecting([url])
+                NSWorkspace.shared.open(URL(string: "https://drive.google.com/drive/my-drive")!)
+                statusMessage = "Saved to Downloads. Drag it into Google Drive and open it with Google Docs."
+            } catch {
+                errorMessage = error.localizedDescription
+            }
             return
         }
         statusMessage = "Creating your Google Doc..."
-        let name = fileSafe(title)
         Task {
             do {
-                let data = try DocxExporter.docx(title: title, body: text, references: references)
                 let token = try await googleToken()
                 let url = try await GoogleAPI.createDoc(token: token, name: name, docx: data)
                 NSWorkspace.shared.open(url)
@@ -908,16 +975,37 @@ final class AppStore: ObservableObject {
         }
     }
 
+    /// A Google sign-in ID built into this copy of the app (added at build time, never stored in the source code).
+    var builtInGoogle: (id: String, secret: String)? {
+        guard let id = Bundle.main.object(forInfoDictionaryKey: "OBGoogleClientID") as? String, !id.isEmpty,
+              let sec = Bundle.main.object(forInfoDictionaryKey: "OBGoogleClientSecret") as? String, !sec.isEmpty else { return nil }
+        return (id, sec)
+    }
+
+    var hasCustomGoogleClient: Bool { !googleClientId.isEmpty && Keychain.exists("google-client-secret") }
+
+    var googleSignInAvailable: Bool { builtInGoogle != nil || hasCustomGoogleClient }
+
     func connectGoogle(clientId: String, secret: String) async throws {
-        let cid = clientId.trimmed
-        let sec = secret.trimmed
-        let t = try await GoogleAPI.signIn(clientId: cid, clientSecret: sec)
-        guard let refresh = t.refresh else {
-            throw AppError("Google didn't return a long-term token. Remove OpenBook LLM at myaccount.google.com/permissions, then connect again.")
+        var client: (String, String)
+        if !clientId.trimmed.isEmpty && !secret.trimmed.isEmpty {
+            client = (clientId.trimmed, secret.trimmed)
+            setKV("google_client_id", client.0)
+            googleClientId = client.0
+            Keychain.set(client.1, for: "google-client-secret")
+        } else if hasCustomGoogleClient, let sec = Keychain.get("google-client-secret") {
+            client = (googleClientId, sec)
+        } else if let b = builtInGoogle {
+            client = (b.id, b.secret)
+        } else {
+            throw AppError("Google sign-in isn't set up in this copy of the app. Add a Google Doc by link instead, or set up sign-in under Advanced.")
         }
-        setKV("google_client_id", cid)
-        googleClientId = cid
-        Keychain.set(sec, for: "google-client-secret")
+        let t = try await GoogleAPI.signIn(clientId: client.0, clientSecret: client.1)
+        guard let refresh = t.refresh else {
+            throw AppError("Google didn't return a long-term token. Remove OpenBook LLM at myaccount.google.com/permissions, then sign in again.")
+        }
+        setKV("google_active_client_id", client.0)
+        Keychain.set(client.1, for: "google-active-secret")
         Keychain.set(refresh, for: "google-refresh-token")
         googleAccess = (t.access, t.expires)
         let email = (try? await GoogleAPI.email(token: t.access)) ?? "your Google account"
@@ -935,12 +1023,25 @@ final class AppStore: ObservableObject {
 
     func googleToken() async throws -> String {
         if let a = googleAccess, a.expires > Date().addingTimeInterval(60) { return a.token }
-        guard let refresh = Keychain.get("google-refresh-token"), let secret = Keychain.get("google-client-secret"), !googleClientId.isEmpty else {
-            throw AppError("Connect your Google account in Settings > Google first.")
+        let cid = kv("google_active_client_id") ?? googleClientId
+        guard let refresh = Keychain.get("google-refresh-token"),
+              let secret = Keychain.get("google-active-secret") ?? Keychain.get("google-client-secret"), !cid.isEmpty else {
+            throw AppError("Sign in with Google in Settings > Google first.")
         }
-        let t = try await GoogleAPI.refresh(clientId: googleClientId, clientSecret: secret, refreshToken: refresh)
+        let t = try await GoogleAPI.refresh(clientId: cid, clientSecret: secret, refreshToken: refresh)
         googleAccess = (t.access, t.expires)
         return t.access
+    }
+
+    func addGoogleDocLink(_ link: String) {
+        guard let nb = currentNotebook else { return }
+        guard let id = link.regexGroups("/document/d/([a-zA-Z0-9_-]{20,})").first?[1] else {
+            errorMessage = "That doesn't look like a Google Docs link. It should contain /document/d/."
+            return
+        }
+        ingest(notebookId: nb.id, label: "Google Doc", file: nil, origin: "https://docs.google.com/document/d/\(id)/edit") {
+            try await GoogleAPI.publicDoc(id: id)
+        }
     }
 
     func googleListDocs(_ search: String) async throws -> [GoogleDocFile] {

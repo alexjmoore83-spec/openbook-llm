@@ -148,6 +148,46 @@ let back = try await Extractor.extract(fileURL: exportURL)
 let backText = back.units.map { $0.text }.joined()
 check("Word export round trip", backText.contains("First bold paragraph") && backText.contains("References") && backText.contains("a bullet point"), String(backText.prefix(60)))
 
+// Citations and references
+var han = RefMeta()
+han.type = "article"
+han.authors = [RefPerson(family: "Han", given: "Shasha"), RefPerson(family: "Shanafelt", given: "Tait D."), RefPerson(family: "Goh", given: "Joel")]
+han.year = "2019"
+han.title = "Estimating the Attributable Cost of Physician Burnout in the United States"
+han.container = "Annals of Internal Medicine"
+han.volume = "170"
+han.issue = "11"
+han.pages = "784-790"
+han.doi = "10.7326/M18-1422"
+let apaRef = CiteFormatter.reference(han, style: .apa7)
+check("APA 7 journal reference", apaRef == "Han, S., Shanafelt, T. D., & Goh, J. (2019). Estimating the attributable cost of physician burnout in the United States. *Annals of Internal Medicine, 170*(11), 784\u{2013}790. https://doi.org/10.7326/M18-1422", apaRef)
+check("APA 7 in-text, 3+ authors", CiteFormatter.inText(han, style: .apa7) == "(Han et al., 2019)")
+var yin = RefMeta()
+yin.type = "book"
+yin.authors = [RefPerson(family: "Yin", given: "Robert K.")]
+yin.year = "2018"
+yin.title = "Case Study Research and Applications: Design and Methods"
+yin.edition = "6"
+yin.publisher = "SAGE Publications"
+let bookRef = CiteFormatter.reference(yin, style: .apa7)
+check("APA 7 book reference", bookRef == "Yin, R. K. (2018). *Case study research and applications: Design and methods* (6th ed.). SAGE Publications.", bookRef)
+check("APA 7 in-text, 1 author", CiteFormatter.inText(yin, style: .apa7) == "(Yin, 2018)")
+check("MLA in-text", CiteFormatter.inText(yin, style: .mla9) == "(Yin)")
+check("IEEE in-text", CiteFormatter.inText(han, style: .ieee, number: 2) == "[2]")
+check("DOI detection", RefFinder.findDOI("Available at https://doi.org/10.7326/M18-1422.") == "10.7326/M18-1422")
+check("ISBN detection", RefFinder.findISBN("ISBN 978-1-5063-3616-9 (pbk)") == "9781506336169")
+let p = PassageRef(label: "S1", sourceId: "x", sourceTitle: "T", page: 3, text: "t", citeAs: "(Han et al., 2019)", number: 1)
+check("write prompt uses chosen style", Prompts.writeSystem(master: nil, style: nil, gems: [], citeStyle: .apa7).contains("APA 7th edition") && Prompts.passageBlock([p]).contains("Cite as: (Han et al., 2019)"))
+
+if ProcessInfo.processInfo.environment["OPENBOOK_NET_TESTS"] == "1" {
+    let cr = await RefFinder.crossref(doi: "10.7326/M18-1422")
+    check("network: Crossref DOI lookup", cr?.authors.count == 8 && cr?.year == "2019", cr.map { CiteFormatter.reference($0, style: .apa7) } ?? "nil")
+    let gb = await RefFinder.book(isbn: "9781506336169")
+    check("network: ISBN book lookup", gb?.title.lowercased().contains("case study") == true, gb.map { CiteFormatter.reference($0, style: .apa7) } ?? "nil")
+    let byTitle = await RefFinder.lookup(doi: "", isbn: "", title: "Estimating the attributable cost of physician burnout in the United States", author: "Han")
+    check("network: title lookup", byTitle?.doi.lowercased() == "10.7326/m18-1422", byTitle?.doi ?? "nil")
+}
+
 // Optional private smoke test: extra file paths passed on the command line are only extracted and counted.
 for path in CommandLine.arguments.dropFirst() {
     let d = try await Extractor.extract(fileURL: URL(fileURLWithPath: path))

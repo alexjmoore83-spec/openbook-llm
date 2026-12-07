@@ -36,7 +36,7 @@ enum DocxExporter {
         NSAttributedString(string: "\n", attributes: [.font: font(12), .paragraphStyle: style])
     }
 
-    static func attributed(title: String, body: String, references: [String]) -> NSAttributedString {
+    static func attributed(title: String, body: String, references: [String], heading: String = "References") -> NSAttributedString {
         let doc = NSMutableAttributedString()
         let centered = para(first: 0, align: .center)
         let t = title.trimmed
@@ -62,7 +62,7 @@ enum DocxExporter {
             }
         }
         if !references.isEmpty {
-            doc.append(NSAttributedString(string: "References", attributes: [.font: font(12, bold: true), .paragraphStyle: centered]))
+            doc.append(NSAttributedString(string: heading, attributes: [.font: font(12, bold: true), .paragraphStyle: centered]))
             doc.append(newline(centered))
             let hanging = para(first: 0, head: 36)
             for r in references {
@@ -73,8 +73,8 @@ enum DocxExporter {
         return doc
     }
 
-    static func docx(title: String, body: String, references: [String]) throws -> Data {
-        let a = attributed(title: title, body: body, references: references)
+    static func docx(title: String, body: String, references: [String], heading: String = "References") throws -> Data {
+        let a = attributed(title: title, body: body, references: references, heading: heading)
         return try a.data(from: NSRange(location: 0, length: a.length),
                           documentAttributes: [.documentType: NSAttributedString.DocumentType.officeOpenXML])
     }

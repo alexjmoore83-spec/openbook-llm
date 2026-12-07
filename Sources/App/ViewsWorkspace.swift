@@ -247,7 +247,7 @@ struct ModelPickerPanel: View {
             HStack {
                 Button("Use app default") { store.setNotebookProvider(notebook.id, nil) }
                 Spacer()
-                SettingsLink { Text("Keys and providers...") }
+                Button("API keys and settings...") { store.selection = .settings }
             }
             .font(.caption)
         }

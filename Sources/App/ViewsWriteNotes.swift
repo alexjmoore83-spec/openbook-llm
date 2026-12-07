@@ -46,6 +46,11 @@ struct WriteView: View {
                         .disabled(store.styleSamples.isEmpty)
                         .help(store.styleSamples.isEmpty ? "Add writing samples under My Writing Style first." : "Uses your style guide, measured style, and excerpts.")
                     Toggle("Master prompt", isOn: $useMaster)
+                    Picker("Citations", selection: Binding(get: { store.citationStyle(for: notebook) }, set: { store.setCiteStyle(notebook.id, $0) })) {
+                        ForEach(CitationStyle.allCases) { st in Text(st.short).tag(st) }
+                    }
+                    .fixedSize()
+                    .help("Citation style for in-text citations and the reference list at the end")
                     Spacer()
                     if streamingHere != nil {
                         Button("Stop") { store.cancelStreaming() }

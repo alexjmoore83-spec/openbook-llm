@@ -12,6 +12,7 @@ struct Notebook: Identifiable, Hashable {
     var model: String
     var thinking: String
     var outside: Bool
+    var citeStyle: String = ""
 }
 
 struct Chat: Identifiable, Hashable {
@@ -61,8 +62,26 @@ struct Source: Identifiable, Hashable {
     var authors: String
     var year: String
     var doi: String
+    var ref: RefMeta? = nil
 
-    var citeAs: String? { APA.inText(authors: authors, year: year) }
+    /// The full reference record: the looked-up or edited record, or a minimal one from the older fields.
+    var meta: RefMeta {
+        if let ref, !ref.isEmpty { return ref }
+        var m = RefMeta()
+        m.type = kind == "web" ? "web" : "article"
+        m.authors = APA.surnames(authors).map { RefPerson(family: $0) }
+        m.year = year
+        m.title = title
+        m.doi = doi
+        if origin.hasPrefix("http") { m.url = origin }
+        return m
+    }
+
+    func citeAs(_ style: CitationStyle, number: Int = 0) -> String { CiteFormatter.inText(meta, style: style, number: number) }
+
+    var citeAs: String? { meta.authors.isEmpty ? nil : CiteFormatter.inText(meta, style: .apa7) }
+
+    var referenceVerified: Bool { !(ref?.verifiedBy ?? "").isEmpty }
 
     var kindLabel: String {
         switch kind {
@@ -119,6 +138,7 @@ struct PassageRef: Codable, Hashable, Identifiable {
     var page: Int
     var text: String
     var citeAs: String?
+    var number: Int? = nil
 }
 
 enum CitationStatus: String, Codable, Hashable {
@@ -185,6 +205,8 @@ struct AnswerMeta: Codable, Hashable {
     var model: String
     var mode: String
     var style: StyleScore?
+    var references: [String]? = nil
+    var citeStyle: String? = nil
 }
 
 enum APA {

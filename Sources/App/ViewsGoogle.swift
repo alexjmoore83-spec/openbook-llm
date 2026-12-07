@@ -26,7 +26,7 @@ struct GoogleDocsSheet: View {
                 HStack {
                     Spacer()
                     Button("Cancel") { dismiss() }
-                    SettingsLink { Text("Open Settings") }
+                    Button("Open Settings") { store.selection = .settings; dismiss() }
                 }
             } else {
                 HStack {
@@ -84,6 +84,7 @@ struct GoogleSettings: View {
     @State var secret = ""
     @State var busy = false
     @State var note: String?
+    @State var showAdvanced = false
 
     var body: some View {
         Form {
@@ -91,43 +92,67 @@ struct GoogleSettings: View {
                 if let e = store.googleEmail {
                     HStack {
                         Image(systemName: "checkmark.seal.fill").foregroundStyle(.green)
-                        Text("Connected as \(e)")
+                        Text("Signed in as \(e)")
                         Spacer()
-                        Button("Disconnect") { store.disconnectGoogle() }
+                        Button("Sign out") { store.disconnectGoogle() }
+                    }
+                } else if store.googleSignInAvailable {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Button { signIn(custom: false) } label: {
+                            Label(busy ? "Waiting for Google..." : "Sign in with Google", systemImage: "person.crop.circle.badge.checkmark")
+                                .padding(.horizontal, 6)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        .disabled(busy)
+                        Text("Opens Google's own sign-in page in your browser. Approve access, then come back. Free.")
+                            .font(.caption).foregroundStyle(.secondary)
                     }
                 } else {
-                    TextField("OAuth client ID", text: $clientId)
-                    SecureField("OAuth client secret", text: $secret)
-                    HStack {
-                        Button(busy ? "Waiting for Google..." : "Connect Google Account") { connect() }
-                            .disabled(busy || clientId.trimmed.isEmpty || secret.trimmed.isEmpty)
-                        if busy { ProgressView().controlSize(.small) }
-                    }
+                    Text("This copy of OpenBook LLM doesn't include Google sign-in yet. You can still use Google Docs for free with the options below, or set up sign-in once under Advanced.")
+                        .font(.callout).foregroundStyle(.secondary)
                 }
                 if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
             } header: {
                 Text("Google account")
             } footer: {
-                Text("Lets OpenBook LLM read your Google Docs as sources and create new, editable Google Docs from answers, drafts, and notes. The sign-in token stays in your macOS Keychain.")
+                Text("Signed in, you can pick any of your Google Docs as a source and turn answers and drafts into new Google Docs. Google doesn't charge for this. Your sign-in stays in the macOS Keychain.")
                     .font(.caption)
             }
-            Section("One-time setup (about 5 minutes)") {
-                Text("1. Open the Google Cloud Console and create a project (any name).\n2. APIs & Services > Library: enable the Google Drive API.\n3. OAuth consent screen: choose External, enter an app name and your email, and add your own Google address under Test users.\n4. Credentials > Create credentials > OAuth client ID > Application type: Desktop app.\n5. Paste the client ID and client secret above and press Connect.\nGoogle warns that the app is unverified because it is your own private project. Choose Continue.")
+            Section("Free, without signing in") {
+                Label("Add a Google Doc by link: in Google Docs choose Share > General access > Anyone with the link, copy the link, then in an OpenBook choose Sources > Add > Google Doc link.", systemImage: "link")
                     .font(.callout)
-                    .textSelection(.enabled)
-                Link("Open Google Cloud Console", destination: URL(string: "https://console.cloud.google.com/apis/credentials")!)
+                Label("Send a draft to Google Docs: the Google Doc button saves a Word file to Downloads and opens Google Drive. Drag the file in and open it with Google Docs.", systemImage: "arrow.up.doc")
+                    .font(.callout)
+            }
+            Section {
+                DisclosureGroup("Advanced: use your own Google sign-in ID", isExpanded: $showAdvanced) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text("Free, one time, about 5 minutes:\n1. In the Google Cloud Console, create a project.\n2. APIs & Services > Library: enable the Google Drive API (free).\n3. OAuth consent screen: External; add your Google address under Test users.\n4. Credentials > Create credentials > OAuth client ID > Desktop app.\n5. Paste the client ID and secret here, then Save and sign in.")
+                            .font(.caption)
+                            .textSelection(.enabled)
+                        TextField("OAuth client ID", text: $clientId)
+                        SecureField("OAuth client secret", text: $secret)
+                        HStack {
+                            Button("Save and sign in") { signIn(custom: true) }
+                                .disabled(busy || clientId.trimmed.isEmpty || secret.trimmed.isEmpty)
+                            Link("Open Google Cloud Console", destination: URL(string: "https://console.cloud.google.com/apis/credentials")!)
+                        }
+                    }
+                    .padding(.top, 6)
+                }
             }
         }
         .formStyle(.grouped)
         .onAppear { clientId = store.googleClientId }
     }
 
-    func connect() {
+    func signIn(custom: Bool) {
         busy = true
-        note = "A browser window opened. Sign in, allow access, then come back here."
+        note = "Your browser opened Google's sign-in page. Approve access, then come back here."
         Task {
             do {
-                try await store.connectGoogle(clientId: clientId, secret: secret)
+                try await store.connectGoogle(clientId: custom ? clientId : "", secret: custom ? secret : "")
                 note = nil
                 secret = ""
             } catch {

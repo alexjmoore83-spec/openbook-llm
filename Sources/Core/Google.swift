@@ -233,6 +233,25 @@ enum GoogleAPI {
         return String(decoding: data, as: UTF8.self)
     }
 
+    /// Reads a Google Doc that is shared as "Anyone with the link". Needs no sign-in and no API.
+    static func publicDoc(id: String) async throws -> ExtractedDoc {
+        let (data, resp) = try await URLSession.shared.data(from: URL(string: "https://docs.google.com/document/d/\(id)/export?format=txt")!)
+        let http = resp as? HTTPURLResponse
+        let ctype = (http?.value(forHTTPHeaderField: "Content-Type") ?? "").lowercased()
+        guard http?.statusCode == 200, ctype.contains("text/plain") else {
+            throw AppError("Google didn't share that document. In Google Docs choose Share > General access > Anyone with the link, or sign in with Google in Settings.")
+        }
+        var title = "Google Doc"
+        if let r = try? await URLSession.shared.data(from: URL(string: "https://docs.google.com/document/d/\(id)/edit")!) {
+            let html = String(decoding: r.0, as: UTF8.self)
+            if let t = html.regexGroups("<title>(.*?)</title>", options: [.dotMatchesLineSeparators]).first?[1] {
+                let clean = Extractor.decodeEntities(t).replacingOccurrences(of: " - Google Docs", with: "").trimmed
+                if !clean.isEmpty { title = clean }
+            }
+        }
+        return ExtractedDoc(title: title, kind: "gdoc", units: [ExtractedUnit(page: 0, text: String(decoding: data, as: UTF8.self))])
+    }
+
     /// Uploads a .docx and asks Drive to convert it into a native Google Doc. Returns the document's edit link.
     static func createDoc(token: String, name: String, docx: Data) async throws -> URL {
         let boundary = "openbook-" + randomString(16)

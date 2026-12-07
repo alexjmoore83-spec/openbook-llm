@@ -234,6 +234,8 @@ struct RootView: View {
             GemsView()
         case .style:
             StyleView()
+        case .settings:
+            InAppSettingsView()
         case .home, nil:
             LibraryHome()
         }
@@ -268,6 +270,7 @@ struct SidebarView: View {
             Section("Workshop") {
                 Label("Gems", systemImage: "sparkles").tag(SidebarItem.gems)
                 Label("My Writing Style", systemImage: "signature").tag(SidebarItem.style)
+                Label("Settings", systemImage: "gearshape").tag(SidebarItem.settings)
             }
         }
         .listStyle(.sidebar)
@@ -333,6 +336,8 @@ struct LibraryHome: View {
 }
 
 struct SetupBanner: View {
+    @EnvironmentObject var store: AppStore
+
     var body: some View {
         HStack(spacing: 14) {
             Image(systemName: "key.horizontal.fill").font(.title2).foregroundStyle(Theme.gold)
@@ -342,7 +347,7 @@ struct SetupBanner: View {
                     .font(.callout).foregroundStyle(.secondary)
             }
             Spacer()
-            SettingsLink { Text("Open Model Settings") }
+            Button("Open Settings") { store.selection = .settings }.buttonStyle(.borderedProminent)
         }
         .padding(16)
         .background(RoundedRectangle(cornerRadius: 14, style: .continuous).fill(Theme.gold.opacity(0.12)))

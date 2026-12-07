@@ -115,6 +115,16 @@ struct StyleScoreView: View {
 
 struct AnswerCard: View {
     let message: ChatMessage
+
+    var copyText: String {
+        var t = Verifier.cleanText(message.content)
+        if let refs = message.meta?.references, !refs.isEmpty {
+            let heading = CitationStyle(rawValue: message.meta?.citeStyle ?? "")?.referencesHeading ?? "References"
+            t += "\n\n" + heading + "\n" + refs.map { $0.replacingOccurrences(of: "*", with: "") }.joined(separator: "\n")
+        }
+        return t
+    }
+
     var onSaveNote: (() -> Void)? = nil
     var onExport: (() -> Void)? = nil
     var onGoogle: (() -> Void)? = nil
@@ -127,12 +137,27 @@ struct AnswerCard: View {
                 .textSelection(.enabled)
                 .lineSpacing(4)
                 .fixedSize(horizontal: false, vertical: true)
+            if let refs = message.meta?.references, !refs.isEmpty {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(CitationStyle(rawValue: message.meta?.citeStyle ?? "")?.referencesHeading ?? "References")
+                        .font(Theme.serif(15, weight: .bold))
+                    ForEach(Array(refs.enumerated()), id: \.offset) { _, r in
+                        Text((try? AttributedString(markdown: r)) ?? AttributedString(r))
+                            .font(Theme.serif(13.5))
+                            .textSelection(.enabled)
+                            .fixedSize(horizontal: false, vertical: true)
+                            .padding(.leading, 22)
+                            .padding(.leading, -22)
+                    }
+                }
+                .padding(.top, 4)
+            }
             if let meta = message.meta {
                 VerificationBadge(report: meta.report)
                 if let s = meta.style { StyleScoreView(score: s) }
             }
             HStack(spacing: 14) {
-                Button("Copy") { copyToPasteboard(Verifier.cleanText(message.content)) }
+                Button("Copy") { copyToPasteboard(copyText) }
                     .help("Copies the text without [S#] markers")
                 Button("Copy with markers") { copyToPasteboard(message.content) }
                 if let onSaveNote { Button("Save as note", action: onSaveNote) }

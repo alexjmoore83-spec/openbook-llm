@@ -7,6 +7,8 @@ A native macOS app (Apple Silicon) for source-grounded research and academic wri
 - **Many chats per OpenBook**: every chat shares the OpenBook's sources.
 - **Any model**: Claude by default, plus NVIDIA, Google AI Studio, OpenRouter, any custom OpenAI-compatible or Anthropic-compatible endpoint, and local models through Ollama or LM Studio. Each OpenBook can pick any model your key offers and a thinking level (off, low, medium, high).
 - **Google Docs**: connect your Google account to add Google Docs as sources and to turn answers, drafts, and notes into editable Google Docs.
+- **Real references in your citation style**: when you add a PDF, Word file, or web page, OpenBook finds the actual publication record (DOI via Crossref, ISBN via Google Books or Open Library, or a verified title match) instead of citing the file name. Drafts use in-text citations and end with a reference list in APA 7 (default), MLA 9, Chicago author-date, Harvard, or IEEE. Every source's reference can be checked and edited.
+- **Settings in the main window**: API keys and models, Google, citation style, and data live in the sidebar's Settings page (also Command-comma).
 - **Word export**: save any answer, draft, or note as a .docx in APA layout (Times New Roman 12, double spaced) with a starter reference list.
 - **Built to avoid made-up answers**:
   - answers come only from your sources, or the app says the sources don't cover the question;
@@ -44,6 +46,15 @@ open "build/OpenBook LLM.app"
 `scripts/build.sh` runs the core tests (search, source isolation, PDF and Word extraction, the citation verifier, gems, style scoring) on synthetic documents, then builds and signs the app ad hoc.
 
 ## Connecting Google (optional)
+
+**Free, no setup:** add a Google Doc by link (share it as "Anyone with the link"), and send drafts to Google Docs through Google Drive (the app saves a Word file and opens Drive).
+
+**Sign in with Google:** Settings > Google > **Sign in with Google** opens Google's sign-in page in your browser. The Google Drive API is free. The button appears when your copy has a Google sign-in ID:
+
+- **For your own build:** put `{"client_id": "...", "client_secret": "..."}` in `Config/google-oauth.local.json` (gitignored) before running `scripts/build.sh`. The ID is added only to your local app, never to the repository or the public zip.
+- **Or in the app:** Settings > Google > Advanced, and paste an ID you created as below.
+
+### Creating a Google sign-in ID (free, about 5 minutes)
 
 OpenBook LLM talks to Google directly from your Mac with your own OAuth client, so no third-party server sees your documents.
 

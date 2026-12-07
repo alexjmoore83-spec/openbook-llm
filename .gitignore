@@ -3,3 +3,4 @@ build/
 *.xcuserstate
 scripts/local-*.sh
 private/
+Config/*.local.json

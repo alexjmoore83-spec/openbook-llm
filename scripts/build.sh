@@ -38,4 +38,14 @@ cp Resources/Info.plist "$APP/Contents/Info.plist"
 codesign --force --sign - "$APP" >> "$LOG" 2>&1
 codesign --verify "$APP" && echo "signature ok" | tee -a "$LOG"
 (cd build && rm -f "OpenBook-LLM-macOS-arm64.zip" && ditto -c -k --keepParent "OpenBook LLM.app" "OpenBook-LLM-macOS-arm64.zip")
+
+# Optional: a Google sign-in ID for your own copy. Kept in Config/google-oauth.local.json (gitignored) and added
+# only to the local app, after the public zip above is made, so it never reaches the repository or the release.
+if [ -f Config/google-oauth.local.json ]; then
+  GID=$(plutil -extract client_id raw -o - Config/google-oauth.local.json)
+  GSEC=$(plutil -extract client_secret raw -o - Config/google-oauth.local.json)
+  /usr/libexec/PlistBuddy -c "Add :OBGoogleClientID string $GID" -c "Add :OBGoogleClientSecret string $GSEC" "$APP/Contents/Info.plist"
+  codesign --force --sign - "$APP" >> "$LOG" 2>&1
+  echo "Google sign-in ID added to the local app only" | tee -a "$LOG"
+fi
 echo "== BUILD OK $(date)" | tee -a "$LOG"

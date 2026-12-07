@@ -12,6 +12,7 @@ struct SourcesPanel: View {
     @State var editing: Source?
     @State var dropTarget = false
     @State var showGoogle = false
+    @State var showGoogleLink = false
 
     var jobs: [IngestJob] { store.ingestJobs.filter { $0.notebookId == notebook.id } }
 
@@ -26,7 +27,8 @@ struct SourcesPanel: View {
                     Button("Web page...") { showURL = true }
                     Button("Paste text...") { showPaste = true }
                     Divider()
-                    Button("Google Docs...") { showGoogle = true }
+                    Button("Google Doc link...") { showGoogleLink = true }
+                    Button("Google Docs (signed in)...") { showGoogle = true }
                 } label: {
                     Label("Add", systemImage: "plus")
                 }
@@ -73,6 +75,7 @@ struct SourcesPanel: View {
         }
         .sheet(item: $editing) { s in SourceMetaSheet(source: s) }
         .sheet(isPresented: $showGoogle) { GoogleDocsSheet() }
+        .sheet(isPresented: $showGoogleLink) { GoogleLinkSheet() }
     }
 
     func pickFiles() {
@@ -98,7 +101,7 @@ struct SourceRow: View {
             Image(systemName: source.icon).foregroundStyle(.secondary)
             VStack(alignment: .leading, spacing: 2) {
                 Text(source.title).lineLimit(2)
-                Text([source.kindLabel, "\(source.words.formatted()) words", source.citeAs].compactMap { $0 }.joined(separator: " · "))
+                Text([source.kindLabel, "\(source.words.formatted()) words", source.citeAs ?? "reference needed"].joined(separator: " · "))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(1)
             }
             Spacer(minLength: 0)
@@ -186,52 +189,150 @@ struct PasteSheet: View {
     }
 }
 
-struct SourceMetaSheet: View {
+struct GoogleLinkSheet: View {
     @EnvironmentObject var store: AppStore
     @Environment(\.dismiss) var dismiss
-    @State var source: Source
-    @State var looking = false
-    @State var note: String?
+    @State var link = ""
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Citation info").font(.title3.bold())
-            Form {
-                TextField("Title", text: $source.title)
-                TextField("Authors (last names, comma-separated)", text: $source.authors)
-                TextField("Year", text: $source.year)
-                HStack {
-                    TextField("DOI", text: $source.doi)
-                    Button(looking ? "Looking up..." : "Look up DOI") { lookup() }
-                        .disabled(source.doi.trimmed.isEmpty || looking)
-                }
-            }
-            if let c = source.citeAs {
-                Text("In-text citation used in Write mode: \(c)").font(.caption)
-            } else {
-                Text("Add authors and year so drafts can cite this source in APA style.").font(.caption).foregroundStyle(.secondary)
-            }
-            if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+            Text("Add a Google Doc by link").font(.title3.bold())
+            TextField("https://docs.google.com/document/d/...", text: $link).textFieldStyle(.roundedBorder)
+            Text("Free, no sign-in. In Google Docs choose Share > General access > Anyone with the link, then paste the link here. Private documents need Sign in with Google (Settings > Google).")
+                .font(.caption).foregroundStyle(.secondary)
             HStack {
                 Spacer()
                 Button("Cancel") { dismiss() }
-                Button("Save") { store.updateSourceMeta(source); dismiss() }.keyboardShortcut(.defaultAction)
+                Button("Add") { store.addGoogleDocLink(link); dismiss() }
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(link.trimmed.isEmpty)
             }
         }
-        .padding(20).frame(width: 520)
+        .padding(20)
+        .frame(width: 520)
+    }
+}
+
+struct SourceMetaSheet: View {
+    @EnvironmentObject var store: AppStore
+    @Environment(\.dismiss) var dismiss
+    let source: Source
+    @State var ref: RefMeta
+    @State var authors: String
+    @State var editors: String
+    @State var looking = false
+    @State var note: String?
+
+    init(source: Source) {
+        self.source = source
+        let m = source.meta
+        _ref = State(initialValue: m)
+        _authors = State(initialValue: RefMeta.peopleString(m.authors))
+        _editors = State(initialValue: RefMeta.peopleString(m.editors))
+    }
+
+    var current: RefMeta {
+        var r = ref
+        r.authors = RefMeta.parsePeople(authors)
+        r.editors = RefMeta.parsePeople(editors)
+        return r
+    }
+
+    var containerLabel: String {
+        switch ref.type {
+        case "chapter": return "Book title"
+        case "web": return "Website name"
+        case "book", "report": return "Series (optional)"
+        default: return "Journal"
+        }
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Reference").font(.title3.bold())
+                Spacer()
+                if !ref.verifiedBy.isEmpty {
+                    Label("Found via \(ref.verifiedBy)", systemImage: "checkmark.seal.fill").font(.caption).foregroundStyle(.green)
+                } else {
+                    Label("Not verified yet", systemImage: "exclamationmark.triangle").font(.caption).foregroundStyle(.orange)
+                }
+            }
+            Form {
+                Picker("Type", selection: $ref.type) {
+                    Text("Journal article").tag("article")
+                    Text("Book").tag("book")
+                    Text("Book chapter").tag("chapter")
+                    Text("Report").tag("report")
+                    Text("Web page").tag("web")
+                }
+                TextField("Authors (Last, First; Last, First)", text: $authors)
+                TextField("Year", text: $ref.year)
+                TextField("Title", text: $ref.title)
+                TextField(containerLabel, text: $ref.container)
+                if ref.type == "chapter" { TextField("Editors (Last, First; Last, First)", text: $editors) }
+                if ref.type == "article" {
+                    HStack {
+                        TextField("Volume", text: $ref.volume)
+                        TextField("Issue", text: $ref.issue)
+                        TextField("Pages", text: $ref.pages)
+                    }
+                }
+                if ref.type == "chapter" { TextField("Pages", text: $ref.pages) }
+                if ref.type == "book" || ref.type == "chapter" || ref.type == "report" {
+                    HStack {
+                        TextField("Publisher", text: $ref.publisher)
+                        TextField("Edition", text: $ref.edition)
+                    }
+                }
+                if ref.type == "web" { TextField("Date published (2024, March 3)", text: $ref.date) }
+                HStack {
+                    TextField("DOI", text: $ref.doi)
+                    TextField("ISBN", text: $ref.isbn)
+                }
+                TextField("URL", text: $ref.url)
+            }
+            .formStyle(.grouped)
+            .frame(minHeight: 360)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Preview (\(store.defaultCiteStyle.short))").font(.caption.weight(.semibold)).foregroundStyle(.secondary)
+                Text((try? AttributedString(markdown: CiteFormatter.reference(current, style: store.defaultCiteStyle, number: 1))) ?? AttributedString(""))
+                    .font(Theme.serif(13))
+                    .textSelection(.enabled)
+                Text("In text: " + CiteFormatter.inText(current, style: store.defaultCiteStyle, number: 1)).font(.caption)
+            }
+            if let note { Text(note).font(.caption).foregroundStyle(.secondary) }
+            HStack {
+                Button(looking ? "Searching..." : "Find reference online") { lookup() }
+                    .disabled(looking)
+                    .help("Looks up the DOI on Crossref, the ISBN on Google Books and Open Library, or the title and author")
+                Spacer()
+                Button("Cancel") { dismiss() }
+                Button("Save") {
+                    var s = source
+                    s.ref = current
+                    store.updateSourceMeta(s)
+                    dismiss()
+                }
+                .keyboardShortcut(.defaultAction)
+            }
+        }
+        .padding(20)
+        .frame(width: 620)
     }
 
     func lookup() {
         looking = true
+        note = nil
+        let first = RefMeta.parsePeople(authors).first?.family ?? ""
         Task {
-            do {
-                let r = try await APA.crossref(doi: source.doi)
-                if !r.title.isEmpty { source.title = r.title }
-                source.authors = r.authors
-                source.year = r.year
-                note = "Found on Crossref. Check the details before saving."
-            } catch {
-                note = error.localizedDescription
+            if let found = await RefFinder.lookup(doi: ref.doi, isbn: ref.isbn, title: ref.title, author: first) {
+                ref = found
+                authors = RefMeta.peopleString(found.authors)
+                editors = RefMeta.peopleString(found.editors)
+                note = "Found via \(found.verifiedBy). Check the details, then Save."
+            } else {
+                note = "No match found. Add the DOI or ISBN if the document shows one, or fill in the fields yourself."
             }
             looking = false
         }

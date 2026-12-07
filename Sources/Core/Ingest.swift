@@ -12,6 +12,7 @@ struct ExtractedDoc {
     var title: String
     var kind: String
     var units: [ExtractedUnit]
+    var hint: RefHint? = nil
     var words: Int { units.reduce(0) { $0 + $1.text.wordCount } }
 }
 
@@ -29,7 +30,7 @@ enum Extractor {
         switch ext {
         case "pdf":
             guard let doc = PDFDocument(url: url) else { throw AppError("Couldn't open the PDF \(url.lastPathComponent).") }
-            return ExtractedDoc(title: title, kind: "pdf", units: pdfUnits(doc))
+            return ExtractedDoc(title: title, kind: "pdf", units: pdfUnits(doc), hint: pdfHint(doc))
         case "txt", "md", "markdown":
             let s: String
             if let utf = try? String(contentsOf: url, encoding: .utf8) { s = utf } else { s = try String(contentsOf: url, encoding: .isoLatin1) }
@@ -87,13 +88,18 @@ enum Extractor {
         if ctype.contains("pdf") || webURL.pathExtension.lowercased() == "pdf" {
             guard let doc = PDFDocument(data: data) else { throw AppError("Couldn't read the PDF at that address.") }
             let name = webURL.deletingPathExtension().lastPathComponent
-            return ExtractedDoc(title: name.isEmpty ? (webURL.host ?? "PDF") : name, kind: "pdf", units: pdfUnits(doc))
+            return ExtractedDoc(title: name.isEmpty ? (webURL.host ?? "PDF") : name, kind: "pdf", units: pdfUnits(doc), hint: pdfHint(doc))
         }
         let html = String(decoding: data, as: UTF8.self)
         let rawTitle = html.regexGroups("<title[^>]*>(.*?)</title>", options: [.caseInsensitive, .dotMatchesLineSeparators]).first?[1].trimmed ?? ""
         let text = try await htmlText(data)
         let title = rawTitle.isEmpty ? (webURL.host ?? webURL.absoluteString) : decodeEntities(rawTitle)
-        return ExtractedDoc(title: title, kind: "web", units: [ExtractedUnit(page: 0, text: text)])
+        return ExtractedDoc(title: title, kind: "web", units: [ExtractedUnit(page: 0, text: text)], hint: RefHint(html: html, url: webURL.absoluteString))
+    }
+
+    static func pdfHint(_ doc: PDFDocument) -> RefHint {
+        let attrs = doc.documentAttributes ?? [:]
+        return RefHint(pdfTitle: attrs[PDFDocumentAttribute.titleAttribute] as? String, pdfAuthor: attrs[PDFDocumentAttribute.authorAttribute] as? String)
     }
 
     static func decodeEntities(_ s: String) -> String {

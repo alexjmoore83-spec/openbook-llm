@@ -55,14 +55,14 @@ enum Prompts {
         "SOURCE PASSAGES\n\n\(passageBlock(passages))\n\nQUESTION\n\(question)"
     }
 
-    static func writeSystem(master: String?, style: String?, gems: [Gem] = []) -> String {
+    static func writeSystem(master: String?, style: String?, gems: [Gem] = [], citeStyle: CitationStyle = .apa7) -> String {
         var s = ""
         if let master, !master.trimmed.isEmpty { s += master.trimmed + "\n\n" }
         s += """
         GROUNDING RULES FOR THIS APP (these override anything above if they conflict)
         - Write only from the numbered source passages in the user message. Do not add facts, findings, numbers, or sources from memory.
-        - Cite in APA 7 in-text format using the "Cite as" value given for each passage, then add the passage marker right after it, before the period. Example: Burnout costs rose (Han et al., 2019) [S3].
-        - If a passage has no "Cite as" value, add only the marker; the author will add the citation.
+        - Citation style: \(citeStyle.label). Cite every source with the exact "Cite as" text given in its passage header, then add the passage marker right after it, before the period. Example: Burnout costs rose (Han et al., 2019) [S3].
+        - Never cite a file name. Never invent authors, years, or page numbers. For a direct quotation, add the page number from the passage header when there is one.
         - Where the sources do not support something the task asks for, write [GAP: what is missing] instead of filling it in.
         - Do not write a reference list.
 

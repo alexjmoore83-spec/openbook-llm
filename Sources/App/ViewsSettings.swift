@@ -7,8 +7,8 @@ import UniformTypeIdentifiers
 struct SettingsView: View {
     var body: some View {
         TabView {
-            ModelsSettings().tabItem { Label("Models", systemImage: "cpu") }
-            WritingSettings().tabItem { Label("Writing", systemImage: "doc.text") }
+            ModelsSettings().tabItem { Label("Models & API Keys", systemImage: "key.horizontal") }
+            WritingSettings().tabItem { Label("Writing & Citations", systemImage: "text.quote") }
             GoogleSettings().tabItem { Label("Google", systemImage: "g.circle") }
             LibrarySettings().tabItem { Label("Data", systemImage: "externaldrive") }
         }
@@ -171,6 +171,18 @@ struct WritingSettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            HStack {
+                Text("Default citation style").font(.headline)
+                Spacer()
+                Picker("", selection: Binding(get: { store.defaultCiteStyle }, set: { store.setDefaultCiteStyle($0) })) {
+                    ForEach(CitationStyle.allCases) { st in Text(st.label).tag(st) }
+                }
+                .labelsHidden()
+                .fixedSize()
+            }
+            Text("Used for in-text citations and the reference list. Each OpenBook can choose its own style in Write mode. References come from the publication data OpenBook finds for each source (DOI, ISBN, or title); edit any source's reference from its info button.")
+                .font(.caption).foregroundStyle(.secondary)
+            Divider().padding(.vertical, 4)
             Text("Master prompt").font(.headline)
             Text("Sent as instructions in Write mode, followed by any active gems. The app's source-only and citation-check rules always win if they conflict. Put personal or program-specific guidance here or in a gem.")
                 .font(.caption).foregroundStyle(.secondary)
@@ -211,5 +223,23 @@ struct LibrarySettings: View {
             }
         }
         .formStyle(.grouped)
+    }
+}
+
+struct InAppSettingsView: View {
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Settings").font(Theme.serif(32, weight: .bold))
+                Text("API keys and models, Google account, citation style, and your data. Also available from the menu bar with Command-comma.")
+                    .foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 28)
+            .padding(.top, 24)
+            .padding(.bottom, 14)
+            SettingsView()
+                .padding(.horizontal, 16)
+                .padding(.bottom, 16)
+        }
     }
 }
