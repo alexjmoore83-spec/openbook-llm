@@ -39,6 +39,15 @@ codesign --force --sign - "$APP" >> "$LOG" 2>&1
 codesign --verify "$APP" && echo "signature ok" | tee -a "$LOG"
 (cd build && rm -f "OpenBook-LLM-macOS-arm64.zip" && ditto -c -k --keepParent "OpenBook LLM.app" "OpenBook-LLM-macOS-arm64.zip")
 
+# Public disk image: the app plus an Applications shortcut to drag it onto.
+rm -rf build/dmg-root build/OpenBook-LLM-macOS-arm64.dmg
+mkdir -p build/dmg-root
+ditto "$APP" "build/dmg-root/OpenBook LLM.app"
+ln -s /Applications build/dmg-root/Applications
+hdiutil create -volname "OpenBook LLM" -srcfolder build/dmg-root -ov -format UDZO build/OpenBook-LLM-macOS-arm64.dmg >> "$LOG" 2>&1
+rm -rf build/dmg-root
+echo "disk image ok" | tee -a "$LOG"
+
 # Optional: a Google sign-in ID for your own copy. Kept in Config/google-oauth.local.json (gitignored) and added
 # only to the local app, after the public zip above is made, so it never reaches the repository or the release.
 if [ -f Config/google-oauth.local.json ]; then
