@@ -564,6 +564,15 @@ enum RefFinder {
         return nil
     }
 
+    /// Finds the reference for a work cited inside a source (for example, an article within a course reader).
+    static func findCited(surname: String, year: String, context: String) async -> RefMeta? {
+        let s = surname.lowercased()
+        let ctx = SearchIndex.candidateTerms(context).filter { !$0.lowercased().contains(s) }.prefix(3).joined(separator: " ")
+        let cands = await crossrefSearchScored("\(surname) \(year) \(ctx)")
+        let ok = cands.filter { c in c.0.year == year && c.0.authors.contains(where: { $0.family.lowercased() == s }) }
+        return ok.max { $0.1 < $1.1 }?.0
+    }
+
     /// Looks a source up again from fields the user typed (DOI, ISBN, or title and author).
     static func lookup(doi: String, isbn: String, title: String, author: String) async -> RefMeta? {
         if !doi.trimmed.isEmpty, let r = await crossref(doi: doi) { return r }

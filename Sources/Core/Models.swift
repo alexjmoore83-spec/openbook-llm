@@ -77,7 +77,10 @@ struct Source: Identifiable, Hashable {
         return m
     }
 
-    func citeAs(_ style: CitationStyle, number: Int = 0) -> String { CiteFormatter.inText(meta, style: style, number: number) }
+    func citeAs(_ style: CitationStyle, number: Int = 0) -> String? {
+        if !referenceVerified && meta.authors.isEmpty { return nil }
+        return CiteFormatter.inText(meta, style: style, number: number)
+    }
 
     var citeAs: String? { meta.authors.isEmpty ? nil : CiteFormatter.inText(meta, style: .apa7) }
 

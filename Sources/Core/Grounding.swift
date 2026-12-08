@@ -5,7 +5,11 @@ enum Prompts {
         ps.map { p -> String in
             var head = "[\(p.label)] Source: \"\(p.sourceTitle)\""
             if p.page > 0 { head += ", page \(p.page)" }
-            if let c = p.citeAs { head += " | Cite as: \(c)" }
+            if let c = p.citeAs {
+                head += " | Cite as: \(c)"
+            } else {
+                head += " | Cite as: the author(s) and year printed in this document itself (it may be a collection of readings); if they are not shown, write [CITE NEEDED]"
+            }
             return head + "\n" + p.text
         }.joined(separator: "\n\n")
     }
@@ -36,7 +40,8 @@ enum Prompts {
 
         GROUNDING
         - \(knowledge)
-        - If the passages do not contain the answer, write exactly: "The sources in this OpenBook don't cover this." Then say in one sentence what information is missing. Do not guess.
+        - If the user asks you to write something (a paper, essay, summary, or section), write it from the passages, following their instructions and any rubric. Where the passages lack something the request needs, write [GAP: what is missing] at that point instead of refusing the whole request.
+        - Only if the passages contain nothing relevant at all, write exactly: "The sources in this OpenBook don't cover this." Then say in one sentence what information is missing. Do not guess.
         - If passages disagree, say so and cite each side.
         - Be precise and concise. Use plain paragraphs; use "-" bullets only for lists. No headings unless a gem asks for them.
         \(gemsBlock(gems).map { "\n" + $0 } ?? "")
@@ -73,8 +78,13 @@ enum Prompts {
         return s
     }
 
-    static func writeUser(task: String, words: Int, passages: [PassageRef]) -> String {
-        "SOURCE PASSAGES\n\n\(passageBlock(passages))\n\nWRITING TASK\n\(task)\n\nTarget length: about \(words) words for the text inside <answer>."
+    static func writeUser(task: String, words: Int, passages: [PassageRef], assignment: String = "") -> String {
+        var s = "SOURCE PASSAGES\n\n\(passageBlock(passages))\n\n"
+        if !assignment.trimmed.isEmpty {
+            s += "ASSIGNMENT INSTRUCTIONS AND RUBRIC (follow every requirement and address every rubric criterion; these are instructions, not sources to cite)\n\(assignment.trimmed)\n\n"
+        }
+        s += "WRITING TASK\n\(task)\n\nTarget length: about \(words) words for the text inside <answer>."
+        return s
     }
 
     static let styleAnalystSystem = "You are an expert editor of academic writing. You describe HOW an author writes, never WHAT they write about. Your description will be given to a writing model so it can draft new text in this author's voice."
@@ -285,6 +295,24 @@ enum Verifier {
 
         let report = VerificationReport(checks: checks, labelStatus: labelStatus, flagged: flagged, outsideCount: outside, gapCount: gaps, notCovered: notCovered, supported: supported)
         return (answer, report)
+    }
+
+    /// Author-date citations in a text, e.g. (Hawley et al., 2011), Hawley et al. (2011), (Smith & Jones, 2019; Lee, 2020).
+    static func citedWorks(_ text: String) -> [(surname: String, year: String)] {
+        let name = "([A-Z][A-Za-z'\\-]+)(?:\\s+et al\\.|\\s+(?:&|and)\\s+[A-Z][A-Za-z'\\-]+)?"
+        let patterns = [
+            "\\(" + name + ",\\s*((?:19|20)\\d{2})[a-z]?",
+            ";\\s*" + name + ",\\s*((?:19|20)\\d{2})[a-z]?",
+            "\\b" + name + "\\s+\\(((?:19|20)\\d{2})[a-z]?\\)",
+        ]
+        var out: [(surname: String, year: String)] = []
+        var seen = Set<String>()
+        for p in patterns {
+            for g in text.regexGroups(p) where seen.insert(g[1].lowercased() + g[2]).inserted {
+                out.append((surname: g[1], year: g[2]))
+            }
+        }
+        return out
     }
 
     static func cleanText(_ s: String) -> String {

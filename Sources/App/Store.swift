@@ -254,6 +254,29 @@ final class AppStore: ObservableObject {
 
     // MARK: Citation style
 
+    func assignment(for nbId: String) -> String { kv("assignment:" + nbId) ?? "" }
+
+    func saveAssignment(_ nbId: String, _ text: String) { setKV("assignment:" + nbId, text) }
+
+    /// Adds references for works cited from inside sources that have no single reference (for example, articles in a course reader).
+    func completeReferences(_ base: (CitationStyle, [String]), answer: String, notebookId: String, context: String) async -> [String] {
+        let style = base.0
+        guard style != .ieee && style != .mla9 else { return base.1 }
+        let known = loadSources(notebookId).filter { $0.referenceVerified || !$0.meta.authors.isEmpty }.map { $0.meta }
+        var found: [String] = []
+        var unresolved: [String] = []
+        for c in Verifier.citedWorks(Verifier.cleanText(answer)).prefix(15) {
+            if known.contains(where: { $0.authors.first?.family.lowercased() == c.surname.lowercased() && $0.year == c.year }) { continue }
+            if let ref = await RefFinder.findCited(surname: c.surname, year: c.year, context: context) {
+                let entry = CiteFormatter.reference(ref, style: style)
+                if !base.1.contains(entry) && !found.contains(entry) { found.append(entry) }
+            } else {
+                unresolved.append("[CHECK] \(c.surname) (\(c.year)): the full reference wasn't found automatically. Add it from the source document.")
+            }
+        }
+        return (base.1 + found).sorted { $0.lowercased() < $1.lowercased() } + unresolved
+    }
+
     var defaultCiteStyle: CitationStyle { CitationStyle(rawValue: kv("cite_style") ?? "") ?? .apa7 }
 
     func citationStyle(for nb: Notebook?) -> CitationStyle {
@@ -282,6 +305,7 @@ final class AppStore: ObservableObject {
         for p in passages where used.contains(p.label) && !seen.contains(p.sourceId) {
             seen.insert(p.sourceId)
             guard let src = byId[p.sourceId] else { continue }
+            if !src.referenceVerified && src.meta.authors.isEmpty { continue }
             let n = p.number ?? 0
             let entry = CiteFormatter.reference(src.meta, style: style, number: n)
             items.append((n, entry.lowercased(), entry))
@@ -460,14 +484,16 @@ final class AppStore: ObservableObject {
         return Resolved(provider: p, model: model, key: key, thinking: nb?.thinking ?? "off")
     }
 
-    func retrieve(_ nbId: String, query: String, k: Int, coverage: Bool) async throws -> [PassageRef] {
+    func retrieve(_ nbId: String, query: String, k: Int, coverage: Bool, focusText: String? = nil, maxChars: Int = 80_000) async throws -> [PassageRef] {
         let database = db!
         var byId: [String: Source] = [:]
         for s in loadSources(nbId) { byId[s.id] = s }
         let hits: [IndexedChunk] = try await Task.detached(priority: .userInitiated) {
             coverage
                 ? try SearchIndex.shared.coverage(notebookId: nbId, maxChunks: k, db: database)
-                : try SearchIndex.shared.search(notebookId: nbId, query: query, k: k, db: database)
+                : (focusText != nil
+                    ? try SearchIndex.shared.smartSearch(notebookId: nbId, query: query, focusText: focusText ?? "", k: k, maxChars: maxChars, db: database)
+                    : try SearchIndex.shared.search(notebookId: nbId, query: query, k: k, db: database))
         }.value
         let style = citationStyle(for: notebooks.first { $0.id == nbId })
         var numbers: [String: Int] = [:]
@@ -475,7 +501,7 @@ final class AppStore: ObservableObject {
         var out: [PassageRef] = []
         var total = 0
         for h in hits {
-            if total > 80_000 { break }
+            if total > maxChars { break }
             total += h.text.count
             let s = byId[h.sourceId]
             let n = numbers[h.sourceId] ?? 0
@@ -562,16 +588,19 @@ final class AppStore: ObservableObject {
             let r = try self.resolve(nb)
             var query = q
             if !coverage, q.count < 80, let prevUser { query = prevUser + " " + q }
-            let passages = try await self.retrieve(nb.id, query: query, k: coverage ? 40 : 12, coverage: coverage)
+            let long = q.count > 280
+            let passages = try await self.retrieve(nb.id, query: query, k: coverage ? 40 : (long ? 70 : 14), coverage: coverage,
+                                                   focusText: long ? q : nil, maxChars: long ? (r.provider.isLocal ? 40_000 : 90_000) : 50_000)
             guard !passages.isEmpty else { return (AppStore.noSourcesText, nil) }
             var msgs = history.map { LLMMessage(role: $0.role, content: $0.role == "assistant" ? Verifier.cleanText($0.content) : $0.content) }
             msgs.append(LLMMessage(role: "user", content: Prompts.chatUser(question: q, passages: passages)))
             let raw = try await self.streamCollect(r, system: Prompts.chatSystem(outside: nb.outside, gems: gemsNow), messages: msgs,
-                                                   maxTokens: coverage ? 6000 : 3000, notebookId: nb.id, mode: "chat")
+                                                   maxTokens: (coverage || q.count > 280) ? 6000 : 3000, notebookId: nb.id, mode: "chat")
             let (answer, report) = Verifier.verify(raw: raw, passages: passages)
             let refs = self.buildReferences(report: report, passages: passages, notebookId: nb.id)
+            let allRefs = await self.completeReferences(refs, answer: answer, notebookId: nb.id, context: q)
             return (answer, AnswerMeta(passages: passages, report: report, provider: r.provider.name, model: r.model, mode: "chat", style: nil,
-                                       references: refs.1, citeStyle: refs.0.rawValue))
+                                       references: allRefs, citeStyle: refs.0.rawValue))
         }, completion: { [unowned self] answer, meta in
             let m = ChatMessage(id: newID(), notebookId: nb.id, chatId: chatId, role: "assistant", content: answer, created: Date(), meta: meta)
             self.saveMessage(m)
@@ -579,7 +608,7 @@ final class AppStore: ObservableObject {
         })
     }
 
-    func write(task: String, words: Int, useStyle: Bool, useMaster: Bool) {
+    func write(task: String, words: Int, useStyle: Bool, useMaster: Bool, assignment: String = "") {
         guard let nb = currentNotebook, streaming == nil else { return }
         let t = task.trimmed
         guard !t.isEmpty else { return }
@@ -587,11 +616,13 @@ final class AppStore: ObservableObject {
         touchNotebook(nb.id)
         runJob(notebookId: nb.id, mode: "write", work: { [unowned self] in
             let r = try self.resolve(nb)
-            let passages = try await self.retrieve(nb.id, query: t, k: 20, coverage: false)
+            let focus = t + "\n" + assignment
+            let passages = try await self.retrieve(nb.id, query: focus, k: 90, coverage: false, focusText: focus,
+                                                   maxChars: r.provider.isLocal ? 40_000 : 150_000)
             guard !passages.isEmpty else { return (AppStore.noSourcesText, nil) }
             let style = useStyle ? self.styleBlock() : nil
             let system = Prompts.writeSystem(master: useMaster ? self.masterPrompt : nil, style: style, gems: gemsNow, citeStyle: self.citationStyle(for: nb))
-            let raw = try await self.streamCollect(r, system: system, messages: [LLMMessage(role: "user", content: Prompts.writeUser(task: t, words: words, passages: passages))],
+            let raw = try await self.streamCollect(r, system: system, messages: [LLMMessage(role: "user", content: Prompts.writeUser(task: t, words: words, passages: passages, assignment: assignment))],
                                                    maxTokens: max(3000, min(16000, words * 4)), notebookId: nb.id, mode: "write")
             let (answer, report) = Verifier.verify(raw: raw, passages: passages)
             var score: StyleScore? = nil
@@ -599,8 +630,9 @@ final class AppStore: ObservableObject {
                 score = Style.score(draft: Style.metrics(Verifier.cleanText(answer)), author: am)
             }
             let refs = self.buildReferences(report: report, passages: passages, notebookId: nb.id)
+            let allRefs = await self.completeReferences(refs, answer: answer, notebookId: nb.id, context: t + "\n" + assignment)
             return (answer, AnswerMeta(passages: passages, report: report, provider: r.provider.name, model: r.model, mode: "write", style: score,
-                                       references: refs.1, citeStyle: refs.0.rawValue))
+                                       references: allRefs, citeStyle: refs.0.rawValue))
         }, completion: { [unowned self] answer, meta in
             self.writeResults[nb.id] = ChatMessage(id: newID(), notebookId: nb.id, chatId: "", role: "assistant", content: answer, created: Date(), meta: meta)
         })

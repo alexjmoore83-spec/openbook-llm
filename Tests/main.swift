@@ -188,6 +188,68 @@ if ProcessInfo.processInfo.environment["OPENBOOK_NET_TESTS"] == "1" {
     check("network: title lookup", byTitle?.doi.lowercased() == "10.7326/m18-1422", byTitle?.doi ?? "nil")
 }
 
+// Long assignments: named works must reach the model even when a large book dominates the general wording
+try db.run("INSERT INTO notebooks(id,name,created,updated,outside) VALUES('nb3','Assignment',0,0,0)")
+let hb = newID()
+try db.run("INSERT INTO sources(id,notebook_id,title,kind,origin,added,words,enabled) VALUES(?,?,?,?,?,?,?,1)", [.text(hb), .text("nb3"), .text("Handbook"), .text("pdf"), .text(""), .double(1), .int(60000)])
+for i in 0..<120 {
+    let t = "Program evaluation and policy analysis require clear evaluation questions, logic models, stakeholder engagement, sampling plans, and statistical methods. Evaluators judge the evidence for program effects and report findings to decision makers. Section \(i) discusses evaluation design and policy analysis frameworks in practice."
+    try db.run("INSERT INTO chunks(source_id,notebook_id,ord,page,text,emb) VALUES(?,?,?,?,?,?)", [.text(hb), .text("nb3"), .int(Int64(i)), .int(Int64(i / 3 + 1)), .text(t), .null])
+}
+let rd = newID()
+try db.run("INSERT INTO sources(id,notebook_id,title,kind,origin,added,words,enabled) VALUES(?,?,?,?,?,?,?,1)", [.text(rd), .text("nb3"), .text("Course reader"), .text("pdf"), .text(""), .double(2), .int(9000)])
+let reader = [
+    "Unrelated reading about municipal budgeting and capital planning in mid-sized cities.",
+    "Hawley, S. R., and colleagues (2011). Evaluation of the Kansas Public Health Leadership Institute.",
+    "The Kansas Public Health Leadership Institute enrolled 94 public health professionals in a year-long program built on a leadership competency framework.",
+    "Participants completed pre and post assessments; paired t tests showed gains in collaborative leadership competencies.",
+    "Another unrelated reading about transit ridership forecasting.",
+]
+for (i, t) in reader.enumerated() {
+    try db.run("INSERT INTO chunks(source_id,notebook_id,ord,page,text,emb) VALUES(?,?,?,?,?,?)", [.text(rd), .text("nb3"), .int(Int64(i)), .int(Int64(i + 1)), .text(t), .null])
+}
+let task = """
+Paper 1: Policy Analysis. Evaluative Study Analysis. Write a 300-word paper analyzing the evaluative study by Hawley et al. (2011) on the Kansas Public Health Leadership Institute. Describe the problem, the program evaluation frameworks, the sample, the intervention, and the statistical methods. Use APA 7th edition style with in-text citations and a reference list. Follow the policy analysis rubric and evaluation criteria.
+"""
+let terms = SearchIndex.candidateTerms(task)
+check("finds named works in a task", terms.contains("Hawley") && terms.contains(where: { $0.contains("Kansas Public Health Leadership Institute") }), terms.joined(separator: " | "))
+let plain = try SearchIndex.shared.search(notebookId: "nb3", query: task, k: 12, db: db)
+let smart = try SearchIndex.shared.smartSearch(notebookId: "nb3", query: task, focusText: task, k: 40, maxChars: 60_000, db: db)
+let smartIds = Set(smart.map { $0.id })
+let readerHits = smart.filter { $0.sourceId == rd }
+check("smart retrieval brings in the named article", readerHits.contains { $0.text.contains("94 public health professionals") } && readerHits.contains { $0.text.contains("paired t tests") },
+      "plain search reader hits: \(plain.filter { $0.sourceId == rd }.count), smart: \(readerHits.count)")
+check("smart retrieval keeps the large book too", smart.contains { $0.sourceId == hb })
+check("smart retrieval stays within budget", smart.reduce(0) { $0 + $1.text.count } <= 64_000 && smartIds.count == smart.count)
+
+let cited = Verifier.citedWorks("The institute improved skills (Hawley et al., 2011). Smith and Jones (2019) disagree, as do others (Lee, 2020; Park & Kim, 2018).")
+check("finds author-date citations in a draft", cited.contains { $0.surname == "Hawley" && $0.year == "2011" } && cited.contains { $0.surname == "Smith" && $0.year == "2019" } && cited.contains { $0.surname == "Lee" } && cited.contains { $0.surname == "Park" },
+      cited.map { "\($0.surname) \($0.year)" }.joined(separator: ", "))
+let unknown = PassageRef(label: "S1", sourceId: "x", sourceTitle: "Course reader", page: 2, text: "t", citeAs: nil)
+check("unreferenced sources ask for the printed author or [CITE NEEDED]", Prompts.passageBlock([unknown]).contains("[CITE NEEDED]"))
+check("assignment instructions reach the writer", Prompts.writeUser(task: "Write", words: 300, passages: [unknown], assignment: "Rubric: address the sample.").contains("ASSIGNMENT INSTRUCTIONS AND RUBRIC"))
+check("chat writes partial drafts instead of refusing", Prompts.chatSystem(outside: false).contains("[GAP: what is missing]"))
+
+// Local-only check against a real library (never in the repository): OPENBOOK_RETRIEVAL_DB, OPENBOOK_RETRIEVAL_NB, OPENBOOK_RETRIEVAL_QUERY_FILE
+let envR = ProcessInfo.processInfo.environment
+if let rdb = envR["OPENBOOK_RETRIEVAL_DB"], let rnb = envR["OPENBOOK_RETRIEVAL_NB"], let qf = envR["OPENBOOK_RETRIEVAL_QUERY_FILE"] {
+    let real = try Database(path: rdb)
+    let q = try String(contentsOfFile: qf, encoding: .utf8)
+    let base = try SearchIndex.shared.search(notebookId: rnb, query: q, k: 12, db: real)
+    let got = try SearchIndex.shared.smartSearch(notebookId: rnb, query: q, focusText: q, k: 70, maxChars: 90_000, db: real)
+    let titles = try real.query("SELECT id, title FROM sources WHERE notebook_id=?", [.text(rnb)])
+    var name: [String: String] = [:]
+    for t in titles { name[t.str("id")] = t.str("title") }
+    func summary(_ list: [IndexedChunk]) -> String {
+        var counts: [String: Int] = [:]
+        for c in list { counts[name[c.sourceId] ?? c.sourceId, default: 0] += 1 }
+        return counts.map { "\($0.key): \($0.value)" }.sorted().joined(separator: ", ")
+    }
+    print("      terms: " + SearchIndex.candidateTerms(q).prefix(12).joined(separator: " | "))
+    print("      old search: " + summary(base) + " | mentions Kansas: \(base.filter { $0.text.lowercased().contains("kansas") }.count)")
+    print("      new search: " + summary(got) + " | mentions Kansas: \(got.filter { $0.text.lowercased().contains("kansas") }.count) | chars \(got.reduce(0) { $0 + $1.text.count })")
+}
+
 // Optional private smoke test: extra file paths passed on the command line are only extracted and counted.
 for path in CommandLine.arguments.dropFirst() {
     let d = try await Extractor.extract(fileURL: URL(fileURLWithPath: path))

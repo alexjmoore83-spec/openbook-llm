@@ -11,6 +11,9 @@ struct WriteView: View {
     @State var words = 400
     @State var useStyle = true
     @State var useMaster = true
+    @State var assignment = ""
+    @State var showAssignment = false
+    @State var assignmentLoaded = false
 
     let templates = [
         QuickAction(title: "Literature review section", icon: "books.vertical", prompt: "Write a literature review section that synthesizes what these sources say about "),
@@ -40,6 +43,35 @@ struct WriteView: View {
                     .frame(height: 84)
                     .padding(4)
                     .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
+                DisclosureGroup(isExpanded: $showAssignment) {
+                    VStack(alignment: .leading, spacing: 6) {
+                        TextEditor(text: $assignment)
+                            .font(.callout)
+                            .frame(height: 120)
+                            .padding(4)
+                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.secondary.opacity(0.3)))
+                        HStack {
+                            Text("Paste the assignment instructions and grading rubric. The writer follows them; they are never cited as a source. Saved with this OpenBook.")
+                                .font(.caption).foregroundStyle(.secondary)
+                            Spacer()
+                            Button("Import file...") { importAssignment() }
+                            Button("Save") { store.saveAssignment(notebook.id, assignment) }
+                                .disabled(assignment == store.assignment(for: notebook.id))
+                        }
+                    }
+                    .padding(.top, 4)
+                } label: {
+                    Label(assignment.trimmed.isEmpty ? "Assignment instructions and rubric (optional)" : "Assignment instructions and rubric (\(assignment.wordCount) words)",
+                          systemImage: "checklist")
+                        .font(.callout.weight(.medium))
+                }
+                .onAppear {
+                    if !assignmentLoaded {
+                        assignment = store.assignment(for: notebook.id)
+                        showAssignment = !assignment.isEmpty
+                        assignmentLoaded = true
+                    }
+                }
                 HStack(spacing: 14) {
                     Stepper("About \(words) words", value: $words, in: 100...3000, step: 100).fixedSize()
                     Toggle("In my style", isOn: $useStyle)
@@ -56,7 +88,8 @@ struct WriteView: View {
                         Button("Stop") { store.cancelStreaming() }
                     }
                     Button("Write draft") {
-                        store.write(task: task, words: words, useStyle: useStyle && !store.styleSamples.isEmpty, useMaster: useMaster)
+                        store.saveAssignment(notebook.id, assignment)
+                        store.write(task: task, words: words, useStyle: useStyle && !store.styleSamples.isEmpty, useMaster: useMaster, assignment: assignment)
                     }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.return, modifiers: .command)
@@ -87,6 +120,27 @@ struct WriteView: View {
         }
     }
 }
+
+extension WriteView {
+    func importAssignment() {
+        let panel = NSOpenPanel()
+        panel.allowsMultipleSelection = false
+        panel.allowedContentTypes = Extractor.fileExtensions.compactMap { UTType(filenameExtension: $0) }
+        guard panel.runModal() == .OK, let url = panel.url else { return }
+        Task {
+            do {
+                let doc = try await Extractor.extract(fileURL: url)
+                let text = doc.units.map { $0.text }.joined(separator: "\n\n").trimmed
+                assignment = assignment.trimmed.isEmpty ? text : assignment + "\n\n" + text
+                showAssignment = true
+                store.saveAssignment(notebook.id, assignment)
+            } catch {
+                store.errorMessage = error.localizedDescription
+            }
+        }
+    }
+}
+
 
 // MARK: Notes
 
