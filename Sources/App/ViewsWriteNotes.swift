@@ -14,6 +14,10 @@ struct WriteView: View {
     @State var assignment = ""
     @State var showAssignment = false
     @State var assignmentLoaded = false
+    @AppStorage("research.on") var research = true
+    @AppStorage("research.count") var findCount = 6
+    @State var showFind = false
+    @State var showTitlePage = false
 
     let templates = [
         QuickAction(title: "Literature review section", icon: "books.vertical", prompt: "Write a literature review section that synthesizes what these sources say about "),
@@ -72,8 +76,21 @@ struct WriteView: View {
                         assignmentLoaded = true
                     }
                 }
+                HStack(spacing: 10) {
+                    Toggle("Find more sources online first", isOn: $research)
+                        .help("Searches OpenAlex and Europe PMC for published research on this task, reads open-access full text (or the published abstract), adds them to Sources, then writes. Sources are never invented.")
+                    if research {
+                        Stepper("up to \(findCount) new", value: $findCount, in: 2...20).fixedSize()
+                    }
+                    Spacer()
+                    Button("Find sources...") { showFind = true }
+                    Button("Title page...") { showTitlePage = true }
+                        .help("APA 7 title page for Word and Google Docs exports")
+                }
+                .toggleStyle(.checkbox)
+                .font(.callout)
                 HStack(spacing: 14) {
-                    Stepper("About \(words) words", value: $words, in: 100...3000, step: 100).fixedSize()
+                    Stepper("About \(words) words", value: $words, in: 100...5000, step: 100).fixedSize()
                     Toggle("In my style", isOn: $useStyle)
                         .disabled(store.styleSamples.isEmpty)
                         .help(store.styleSamples.isEmpty ? "Add writing samples under My Writing Style first." : "Uses your style guide, measured style, and excerpts.")
@@ -89,7 +106,8 @@ struct WriteView: View {
                     }
                     Button("Write draft") {
                         store.saveAssignment(notebook.id, assignment)
-                        store.write(task: task, words: words, useStyle: useStyle && !store.styleSamples.isEmpty, useMaster: useMaster, assignment: assignment)
+                        store.write(task: task, words: words, useStyle: useStyle && !store.styleSamples.isEmpty, useMaster: useMaster, assignment: assignment,
+                                    research: research, findCount: findCount)
                     }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.return, modifiers: .command)
@@ -106,8 +124,8 @@ struct WriteView: View {
                     } else if let r = store.writeResults[notebook.id] {
                         AnswerCard(message: r,
                                    onSaveNote: { store.saveAsNote(title: String(task.prefix(60)), message: r) },
-                                   onExport: { store.exportDocx(title: String(task.prefix(60)), message: r) },
-                                   onGoogle: { store.createGoogleDoc(title: String(task.prefix(60)), message: r) })
+                                   onExport: { store.exportDocx(title: draftTitle, message: r, titlePage: store.exportTitlePage(notebook.id)) },
+                                   onGoogle: { store.createGoogleDoc(title: draftTitle, message: r, titlePage: store.exportTitlePage(notebook.id)) })
                     } else {
                         Text("Drafts use only this OpenBook's sources and active gems, are checked against the sources, and are scored against your writing style.")
                             .foregroundStyle(.secondary)
@@ -118,10 +136,19 @@ struct WriteView: View {
                 .padding(16)
             }
         }
+        .sheet(isPresented: $showFind) { FindSourcesSheet(notebook: notebook, initialQuery: task) }
+        .sheet(isPresented: $showTitlePage) { TitlePageSheet(notebook: notebook) }
     }
 }
 
 extension WriteView {
+    var draftTitle: String {
+        let t = store.titlePage(for: notebook.id).title.trimmed
+        if !t.isEmpty { return t }
+        let first = task.trimmed.components(separatedBy: .newlines).first ?? ""
+        return String(first.split(separator: " ").prefix(12).joined(separator: " "))
+    }
+
     func importAssignment() {
         let panel = NSOpenPanel()
         panel.allowsMultipleSelection = false

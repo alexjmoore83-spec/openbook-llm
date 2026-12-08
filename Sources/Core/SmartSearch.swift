@@ -76,10 +76,18 @@ extension SearchIndex {
             if chosen.count >= k { break }
             if !take(i, limit: maxChars) { break }
         }
-        var seenSources = Set(chosen.map { all[$0].sourceId })
-        for c in all where !seenSources.contains(c.sourceId) {
-            seenSources.insert(c.sourceId)
-            if let best = ranked.first(where: { all[$0].sourceId == c.sourceId }) { _ = take(best, limit: maxChars + 4000) }
+        // Every source gets at least a few of its best passages, so smaller works are not crowded out by a large book.
+        var perSource: [String: Int] = [:]
+        for i in chosen { perSource[all[i].sourceId, default: 0] += 1 }
+        var sourceIds: [String] = []
+        for c in all where !sourceIds.contains(c.sourceId) { sourceIds.append(c.sourceId) }
+        let extra = maxChars + min(24_000, maxChars / 4)
+        for sid in sourceIds where (perSource[sid] ?? 0) < 3 {
+            for i in ranked where all[i].sourceId == sid && !chosen.contains(i) {
+                if (perSource[sid] ?? 0) >= 3 { break }
+                if take(i, limit: extra) { perSource[sid, default: 0] += 1 }
+            }
+            if (perSource[sid] ?? 0) == 0, let first = all.firstIndex(where: { $0.sourceId == sid }), take(first, limit: extra) { perSource[sid, default: 0] += 1 }
         }
         return chosen.sorted().map { all[$0] }
     }

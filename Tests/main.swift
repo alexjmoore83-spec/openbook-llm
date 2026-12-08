@@ -161,6 +161,9 @@ han.pages = "784-790"
 han.doi = "10.7326/M18-1422"
 let apaRef = CiteFormatter.reference(han, style: .apa7)
 check("APA 7 journal reference", apaRef == "Han, S., Shanafelt, T. D., & Goh, J. (2019). Estimating the attributable cost of physician burnout in the United States. *Annals of Internal Medicine, 170*(11), 784\u{2013}790. https://doi.org/10.7326/M18-1422", apaRef)
+check("APA sentence case: hyphen and ordinary title words", CiteFormatter.sentenceCase("Competency-Based Impact of a Statewide Public Health Leadership Training Program") == "Competency-based impact of a statewide public health leadership training program", CiteFormatter.sentenceCase("Competency-Based Impact of a Statewide Public Health Leadership Training Program"))
+check("APA sentence case keeps places", CiteFormatter.sentenceCase("Evaluation Findings From a Public Health Management Training Program in Cambodia").hasSuffix("in Cambodia"), CiteFormatter.sentenceCase("Evaluation Findings From a Public Health Management Training Program in Cambodia"))
+check("institutional author records detected", Discover.looksInstitutional([RefPerson(family: "Libraries", given: "T. U. O. N. C. A. C. H. U.")]) && !Discover.looksInstitutional([RefPerson(family: "Wright", given: "Kathleen")]))
 check("APA 7 in-text, 3+ authors", CiteFormatter.inText(han, style: .apa7) == "(Han et al., 2019)")
 var yin = RefMeta()
 yin.type = "book"
@@ -229,6 +232,77 @@ let unknown = PassageRef(label: "S1", sourceId: "x", sourceTitle: "Course reader
 check("unreferenced sources ask for the printed author or [CITE NEEDED]", Prompts.passageBlock([unknown]).contains("[CITE NEEDED]"))
 check("assignment instructions reach the writer", Prompts.writeUser(task: "Write", words: 300, passages: [unknown], assignment: "Rubric: address the sample.").contains("ASSIGNMENT INSTRUCTIONS AND RUBRIC"))
 check("chat writes partial drafts instead of refusing", Prompts.chatSystem(outside: false).contains("[GAP: what is missing]"))
+
+// Finding sources online (offline checks with recorded index records)
+let inv: [String: Any] = ["Leadership": [0], "training": [1], "improves": [2], "competencies": [3], "and": [4], "public": [5], "health": [6]]
+check("OpenAlex abstract rebuilt in order", Discover.abstract(fromInverted: inv) == "Leadership training improves competencies and public health")
+let oaRecord: [String: Any] = [
+    "display_name": "Evaluating the Effectiveness of Public Health Leadership Training: The NEPHLI Experience",
+    "doi": "https://doi.org/10.2105/AJPH.94.7.1245", "publication_year": 2004, "type": "article", "cited_by_count": 51,
+    "authorships": [["author": ["display_name": "Elaine Saleh"]], ["author": ["display_name": "Karl Umble"]]],
+    "primary_location": ["source": ["display_name": "American Journal of Public Health"], "landing_page_url": "https://doi.org/10.2105/ajph.94.7.1245"],
+    "biblio": ["volume": "94", "issue": "7", "first_page": "1245", "last_page": "1249"],
+    "ids": ["pmcid": "https://www.ncbi.nlm.nih.gov/pmc/articles/1448428"],
+    "locations": [["is_oa": true, "pdf_url": NSNull(), "landing_page_url": "https://pmc.ncbi.nlm.nih.gov/articles/PMC1448428/"]],
+    "abstract_inverted_index": inv,
+]
+let fw = Discover.parseOpenAlex(oaRecord)
+check("OpenAlex record parsed", fw?.ref.doi == "10.2105/ajph.94.7.1245" && fw?.pmcid == "PMC1448428" && fw?.ref.container == "American Journal of Public Health" && fw?.ref.pages == "1245-1249" && fw?.ref.authors.first?.family == "Saleh",
+      "\(fw?.ref.doi ?? "nil") \(fw?.pmcid ?? "") \(fw?.ref.pages ?? "")")
+var dup = fw!
+dup.pmcid = ""
+dup.abstract = String(repeating: "Longer abstract words here. ", count: 20)
+var junk = fw!
+junk.key = "10.1/erratum"
+junk.ref.title = "Erratum to: leadership training"
+var have = fw!
+have.key = "10.9/already"
+have.ref.title = "A study already in the notebook"
+let ranked = Discover.rank([[fw!, have], [dup]], task: "public health leadership training evaluation", excludeKeys: ["10.9/already"], excludeTitles: [])
+check("found works merged, deduplicated, and existing ones skipped", ranked.count == 1 && ranked[0].pmcid == "PMC1448428" && ranked[0].abstract.wordCount > 40, "\(ranked.count)")
+check("junk titles skipped", Discover.isJunkTitle("Erratum to: leadership training") && !Discover.isJunkTitle(fw!.ref.title))
+let jats = "<article><front><abstract><p>Short abstract &amp; aims.</p></abstract></front><body><sec><title>Methods</title><p>We surveyed 94 staff <xref ref-type=\"bibr\" rid=\"r1\">[1]</xref>.</p><table><tr><td>99</td></tr></table></sec></body><back><ref-list><ref>Smith 2001</ref></ref-list></back></article>"
+let jt = Discover.jatsText(jats) ?? ""
+check("PubMed Central XML to text", jt.contains("Abstract. Short abstract & aims.") && jt.contains("Methods") && jt.contains("We surveyed 94 staff.") && !jt.contains("99") && !jt.contains("Smith 2001"), jt)
+check("search queries from a model reply", Discover.parseQueries("1. public health leadership training\n- competency based evaluation\nQueries:\n\"Kansas Public Health Leadership Institute\"") == ["public health leadership training", "competency based evaluation", "Kansas Public Health Leadership Institute"])
+let lq = Discover.localQueries(task: task, assignment: "")
+check("search queries without a model", lq.contains(where: { $0.contains("Kansas Public Health Leadership Institute") }) && lq.count >= 2, lq.joined(separator: " | "))
+let ap = PassageRef(label: "S1", sourceId: "x", sourceTitle: "Hawley", page: 0, text: "Abstract. ...", citeAs: "(Hawley et al., 2011)", number: 1, abstractOnly: true)
+check("abstract-only passages are labeled for the writer", Prompts.passageBlock([ap]).contains("ABSTRACT ONLY") && Prompts.writeSystem(master: nil, style: nil).contains("ABSTRACT ONLY hold only"))
+
+// APA Word export with a title page
+let tpDoc = try DocxExporter.docx(title: "Evaluating a Leadership Institute", body: "Intro paragraph (Hawley et al., 2011).\n\n# Problem Identification\n\nBody text.", references: ["Hawley, S. R. (2011). *Title*."],
+                                  titlePage: TitlePage(title: "Evaluating a Leadership Institute", author: "Alex Moore", affiliation: "University", course: "DEL 904", instructor: "Dr. X", date: "December 13, 2026"))
+let tpURL = tmp.appendingPathComponent("tp.docx")
+try tpDoc.write(to: tpURL)
+let unz = Process()
+unz.executableURL = URL(fileURLWithPath: "/usr/bin/unzip")
+unz.arguments = ["-p", tpURL.path, "word/document.xml"]
+let pipe = Pipe()
+unz.standardOutput = pipe
+try unz.run()
+let docXML = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+unz.waitUntilExit()
+check("APA export: title page, page break, heading style, page numbers", docXML.contains("Alex Moore") && docXML.contains("<w:pageBreakBefore/>") && docXML.contains("Heading1") && docXML.contains("headerReference"))
+let tpBack = try await Extractor.extract(fileURL: tpURL)
+check("APA export opens as a Word document", tpBack.units.map { $0.text }.joined().contains("Problem Identification"))
+
+if ProcessInfo.processInfo.environment["OPENBOOK_NET_TESTS"] == "1" {
+    let lists = await Discover.searchAll(["public health leadership training evaluation"], rows: 8, apiKey: nil)
+    let found = Discover.rank(lists, task: "public health leadership training evaluation", excludeKeys: [], excludeTitles: [])
+    check("network: finds published works", found.count >= 3, found.prefix(3).map { $0.ref.title }.joined(separator: " | "))
+    let hw = await Discover.findNamed(surname: "Hawley", year: "2011", context: task, apiKey: nil)
+    check("network: finds the assigned article", hw?.ref.doi == "10.1177/1524839909349163" && (hw?.abstract.contains("Wilcoxon") ?? false), hw.map { "\($0.ref.doi) abstract \($0.abstract.wordCount) words" } ?? "nil")
+    let wa = await Discover.authorsFor(doi: "10.2105/ajph.90.8.1202", title: "Competency development in public health leadership", apiKey: nil)
+    check("network: repairs a record with institutional authors", wa?.first?.family == "Wright", wa?.map { $0.family }.joined(separator: ", ") ?? "nil")
+    var fullRead: FetchedWork? = nil
+    var tried: [String] = []
+    for w in found.filter({ $0.fullTextLikely }).prefix(6) {
+        tried.append(w.pmcid.isEmpty ? "pdf" : w.pmcid)
+        if let got = await Discover.read(w), got.fullText { fullRead = got; break }
+    }
+    check("network: reads open-access full text", (fullRead?.doc.words ?? 0) > 1000, "\(fullRead?.doc.kind ?? "none") \(fullRead?.doc.words ?? 0) words; tried \(tried.joined(separator: ","))")
+}
 
 // Local-only check against a real library (never in the repository): OPENBOOK_RETRIEVAL_DB, OPENBOOK_RETRIEVAL_NB, OPENBOOK_RETRIEVAL_QUERY_FILE
 let envR = ProcessInfo.processInfo.environment

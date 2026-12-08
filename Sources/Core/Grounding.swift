@@ -5,6 +5,7 @@ enum Prompts {
         ps.map { p -> String in
             var head = "[\(p.label)] Source: \"\(p.sourceTitle)\""
             if p.page > 0 { head += ", page \(p.page)" }
+            if p.abstractOnly == true { head += " | ABSTRACT ONLY (the published abstract, not the full text)" }
             if let c = p.citeAs {
                 head += " | Cite as: \(c)"
             } else {
@@ -69,6 +70,10 @@ enum Prompts {
         - Citation style: \(citeStyle.label). Cite every source with the exact "Cite as" text given in its passage header, then add the passage marker right after it, before the period. Example: Burnout costs rose (Han et al., 2019) [S3].
         - Never cite a file name. Never invent authors, years, or page numbers. For a direct quotation, add the page number from the passage header when there is one.
         - Where the sources do not support something the task asks for, write [GAP: what is missing] instead of filling it in.
+        - Passages marked ABSTRACT ONLY hold only a work's published abstract. Cite those works only for what the abstract states; never describe their methods, samples, or results beyond it.
+        - Write as the author of the paper. Never mention this app, the passages, files, abstracts being the only text available, or what was or wasn't supplied; inside the text, mark missing information only with [GAP: ...].
+        - Draw on all the relevant sources, not just one: when several passages from different works bear on a point, synthesize and cite them together.
+        - For a formal paper, put each section heading on its own line starting with "# " (APA level 1) and use "## " for any subsections. Do not put a heading on the introduction. Do not write a title, title page, abstract, or reference list; the app adds the title page and the references.
         - Do not write a reference list.
 
         \(evidenceRules)
@@ -78,8 +83,11 @@ enum Prompts {
         return s
     }
 
-    static func writeUser(task: String, words: Int, passages: [PassageRef], assignment: String = "") -> String {
+    static func writeUser(task: String, words: Int, passages: [PassageRef], assignment: String = "", sourceNote: String = "") -> String {
         var s = "SOURCE PASSAGES\n\n\(passageBlock(passages))\n\n"
+        let works = Set(passages.map { $0.sourceId }).count
+        if works >= 3 { s += "SOURCES AVAILABLE\nThese passages come from \(works) different works. Use every one that is relevant to the task and cite each one you use.\n\n" }
+        if !sourceNote.trimmed.isEmpty { s += sourceNote.trimmed + "\n\n" }
         if !assignment.trimmed.isEmpty {
             s += "ASSIGNMENT INSTRUCTIONS AND RUBRIC (follow every requirement and address every rubric criterion; these are instructions, not sources to cite)\n\(assignment.trimmed)\n\n"
         }

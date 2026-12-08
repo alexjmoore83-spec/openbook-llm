@@ -81,6 +81,7 @@ struct LLMMessage {
 
 enum LLMClient {
     static let thinkingSignal = "\u{1}OPENBOOK_THINKING"
+    static let truncatedSignal = "\u{0}OPENBOOK_TRUNCATED\u{0}"
 
     static func url(_ p: Provider, _ path: String) throws -> URL {
         var base = p.baseURL.trimmed
@@ -175,11 +176,14 @@ enum LLMClient {
                                 continuation.yield(t)
                             } else if type == "content_block_delta", let delta = obj["delta"] as? [String: Any], delta["thinking"] != nil {
                                 continuation.yield(thinkingSignal)
+                            } else if type == "message_delta", let delta = obj["delta"] as? [String: Any], (delta["stop_reason"] as? String) == "max_tokens" {
+                                continuation.yield(truncatedSignal)
                             } else if type == "message_stop" {
                                 break
                             }
                         } else if let choices = obj["choices"] as? [[String: Any]], let first = choices.first,
                                   let delta = first["delta"] as? [String: Any] {
+                            if (first["finish_reason"] as? String) == "length" { continuation.yield(truncatedSignal) }
                             if let t = delta["content"] as? String, !t.isEmpty {
                                 continuation.yield(t)
                             } else if delta["reasoning_content"] is String || delta["reasoning"] is String {

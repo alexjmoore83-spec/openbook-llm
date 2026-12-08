@@ -147,14 +147,21 @@ enum CiteFormatter {
         tagger.enumerateTags(in: t.startIndex..<t.endIndex, unit: .word, scheme: .nameType, options: [.omitWhitespace, .omitPunctuation, .joinNames]) { tag, r in
             if let tag {
                 let span = t[r].split(separator: " ").map(String.init)
+                // Words tagged as names are often ordinary title-case words ("Public Health", "Methods"). Keep a name only if
+                // it contains a word that isn't ordinary English, or it is a well-known multi-word place.
+                let hasProper = span.contains { !isCommonWord($0) }
+                let knownPlace = multiWordPlaces.contains(span.joined(separator: " ").lowercased())
                 if tag == .personalName || tag == .placeName {
-                    // Single words tagged as names are often ordinary words ("Methods"); keep only real names.
-                    if span.count >= 2 || !isCommonWord(span[0]) { span.forEach { keep.insert($0) } }
-                } else if tag == .organizationName, span.count >= 2, span.allSatisfy({ $0.first?.isUppercase == true }) {
+                    if hasProper || knownPlace { span.forEach { keep.insert($0) } }
+                } else if tag == .organizationName, span.count >= 2, span.allSatisfy({ $0.first?.isUppercase == true }), hasProper {
                     span.forEach { keep.insert($0) }
                 }
             }
             return true
+        }
+        for i in 0..<(words.count - 1) {
+            let a = words[i].trimmingCharacters(in: .punctuationCharacters), b = words[i + 1].trimmingCharacters(in: .punctuationCharacters)
+            if multiWordPlaces.contains((a + " " + b).lowercased()) { keep.insert(a); keep.insert(b) }
         }
         var out: [String] = []
         var capNext = true
@@ -162,9 +169,20 @@ enum CiteFormatter {
             let core = w.trimmingCharacters(in: .punctuationCharacters)
             let letters = core.filter { $0.isLetter }
             let acronym = letters.count > 1 && letters == letters.uppercased()
-            let mixed = core.dropFirst().contains(where: { $0.isUppercase })
+            // Capitals right after a hyphen are title case ("Competency-Based"), not mixed case like "iPhone" or "McDonald".
+            let parts = core.split(separator: "-").map(String.init)
+            let mixed = parts.contains { $0.dropFirst().contains(where: { $0.isUppercase }) }
+            let hyphenTail = { (word: String) -> String in
+                let ps = word.split(separator: "-", omittingEmptySubsequences: false).map(String.init)
+                guard ps.count > 1 else { return word }
+                return ([ps[0]] + ps.dropFirst().map { p in
+                    let l = p.filter { $0.isLetter }
+                    return (l.count > 1 && l == l.uppercased()) || !isCommonWord(p) ? p : p.lowercased()
+                }).joined(separator: "-")
+            }
             if capNext {
-                out.append(w.prefix(1).uppercased() + w.dropFirst())
+                let h = hyphenTail(w)
+                out.append(h.prefix(1).uppercased() + h.dropFirst())
             } else if acronym || mixed || keep.contains(core) || core.rangeOfCharacter(from: .decimalDigits) != nil {
                 out.append(w)
             } else {
@@ -174,6 +192,11 @@ enum CiteFormatter {
         }
         return out.joined(separator: " ")
     }
+
+    static let multiWordPlaces: Set<String> = ["united states", "united kingdom", "new york", "new zealand", "south africa", "north america", "south america",
+        "latin america", "middle east", "new jersey", "new mexico", "north carolina", "south carolina", "north dakota", "south dakota", "west virginia",
+        "rhode island", "new hampshire", "hong kong", "saudi arabia", "united arab emirates", "sri lanka", "costa rica", "el salvador", "puerto rico",
+        "great britain", "sub-saharan africa", "west africa", "east africa", "southeast asia", "european union"]
 
     static func shortTitle(_ m: RefMeta) -> String {
         let words = m.title.split(separator: " ").prefix(4).joined(separator: " ")

@@ -53,7 +53,9 @@ enum JSON {
 enum LibraryPaths {
     static var root: URL {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        let dir = base.appendingPathComponent("OpenBook LLM", isDirectory: true)
+        // OPENBOOK_LIBRARY_DIR points test runs at a copy of a library instead of the real one.
+        let override = ProcessInfo.processInfo.environment["OPENBOOK_LIBRARY_DIR"] ?? ""
+        let dir = override.isEmpty ? base.appendingPathComponent("OpenBook LLM", isDirectory: true) : URL(fileURLWithPath: override, isDirectory: true)
         try? FileManager.default.createDirectory(at: dir.appendingPathComponent("files", isDirectory: true), withIntermediateDirectories: true)
         return dir
     }

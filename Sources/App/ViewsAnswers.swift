@@ -132,6 +132,16 @@ struct AnswerCard: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
+            if let n = message.meta?.notice, !n.isEmpty {
+                VStack(alignment: .leading, spacing: 4) {
+                    Label("Sources found online", systemImage: "globe").font(.caption.bold())
+                    Text((try? AttributedString(markdown: n, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(n))
+                        .font(.caption).textSelection(.enabled)
+                }
+                .padding(8)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8).fill(Color.blue.opacity(0.07)))
+            }
             Text(renderAnswer(message.content, report: message.meta?.report))
                 .font(Theme.serif(15))
                 .textSelection(.enabled)

@@ -93,6 +93,8 @@ struct Source: Identifiable, Hashable {
         case "text": return "Text"
         case "docx", "doc": return "Word"
         case "gdoc": return "Google Doc"
+        case "article": return "Article (full text)"
+        case "abstract": return "Abstract only"
         default: return kind.uppercased()
         }
     }
@@ -103,6 +105,8 @@ struct Source: Identifiable, Hashable {
         case "web": return "globe"
         case "text": return "text.alignleft"
         case "gdoc": return "doc.text.fill"
+        case "article": return "doc.text.magnifyingglass"
+        case "abstract": return "text.quote"
         default: return "doc.text"
         }
     }
@@ -142,6 +146,7 @@ struct PassageRef: Codable, Hashable, Identifiable {
     var text: String
     var citeAs: String?
     var number: Int? = nil
+    var abstractOnly: Bool? = nil
 }
 
 enum CitationStatus: String, Codable, Hashable {
@@ -210,6 +215,7 @@ struct AnswerMeta: Codable, Hashable {
     var style: StyleScore?
     var references: [String]? = nil
     var citeStyle: String? = nil
+    var notice: String? = nil
 }
 
 enum APA {

@@ -62,6 +62,7 @@ final class AppStore: ObservableObject {
     @Published var errorMessage: String?
     @Published var statusMessage: String?
     @Published var buildingStyle = false
+    @Published var findingSources: Set<String> = []
 
     private(set) var db: Database!
     private var currentTask: Task<Void, Never>?
@@ -77,6 +78,7 @@ final class AppStore: ObservableObject {
 
     init() {
         do { try openLibrary() } catch { errorMessage = error.localizedDescription }
+        Headless.startIfRequested(self)
     }
 
     // MARK: Library
@@ -386,6 +388,10 @@ final class AppStore: ObservableObject {
                         try database.run("INSERT INTO chunks(source_id,notebook_id,ord,page,text,emb) VALUES(?,?,?,?,?,?)",
                                          [.text(sid), .text(notebookId), .int(Int64(i)), .int(Int64(d.page)), .text(d.text), embs[i].map { .blob($0) } ?? .null])
                     }
+                    // The full text replaces an abstract-only copy of the same work found online earlier.
+                    if let d = ref?.doi, !d.trimmed.isEmpty {
+                        try AppStore.removeAbstractCopies(doi: d, notebookId: notebookId, keep: sid, database: database)
+                    }
                 }
                 SearchIndex.shared.invalidate(notebookId)
                 await self?.finishJob(job.id, notebookId: notebookId, error: nil)
@@ -506,7 +512,7 @@ final class AppStore: ObservableObject {
             let s = byId[h.sourceId]
             let n = numbers[h.sourceId] ?? 0
             out.append(PassageRef(label: "S\(out.count + 1)", sourceId: h.sourceId, sourceTitle: s?.title ?? "Source", page: h.page, text: h.text,
-                                  citeAs: s?.citeAs(style, number: n), number: n))
+                                  citeAs: s?.citeAs(style, number: n), number: n, abstractOnly: s?.kind == "abstract" ? true : nil))
         }
         return out
     }
@@ -527,10 +533,12 @@ final class AppStore: ObservableObject {
     private func streamCollect(_ r: Resolved, system: String, messages msgs: [LLMMessage], maxTokens: Int, notebookId: String, mode: String) async throws -> String {
         var raw = ""
         var thinking = false
+        var truncated = false
         let stream = LLMClient.stream(provider: r.provider, model: r.model, key: r.key, system: system, messages: normalizeTurns(msgs),
                                       maxTokens: maxTokens, thinking: r.thinking)
         for try await piece in stream {
             try Task.checkCancellation()
+            if piece == LLMClient.truncatedSignal { truncated = true; continue }
             if piece == LLMClient.thinkingSignal {
                 if !thinking {
                     thinking = true
@@ -542,12 +550,16 @@ final class AppStore: ObservableObject {
             streaming = StreamState(notebookId: notebookId, mode: mode, text: Verifier.answerPart(raw), thinking: false)
         }
         if raw.trimmed.isEmpty { throw AppError("\(r.provider.name) returned an empty reply. Try again or pick another model.") }
+        if truncated && !raw.lowercased().contains("</answer>") {
+            raw += "\n\n[GAP: the model stopped at its output limit here; ask again for the rest or for a shorter draft]"
+        }
         return raw
     }
 
     private func runJob(notebookId: String, mode: String,
                         work: @escaping @MainActor () async throws -> (String, AnswerMeta?),
-                        completion: @escaping @MainActor (String, AnswerMeta?) -> Void) {
+                        completion: @escaping @MainActor (String, AnswerMeta?) -> Void,
+                        failure: (@MainActor () -> Void)? = nil) {
         streaming = StreamState(notebookId: notebookId, mode: mode, text: "")
         currentTask = Task { [weak self] in
             do {
@@ -556,9 +568,11 @@ final class AppStore: ObservableObject {
                 completion(answer, meta)
             } catch is CancellationError {
                 self?.streaming = nil
+                failure?()
             } catch {
                 self?.streaming = nil
                 if !Task.isCancelled { self?.errorMessage = error.localizedDescription }
+                failure?()
             }
         }
     }
@@ -608,22 +622,36 @@ final class AppStore: ObservableObject {
         })
     }
 
-    func write(task: String, words: Int, useStyle: Bool, useMaster: Bool, assignment: String = "") {
-        guard let nb = currentNotebook, streaming == nil else { return }
+    func write(task: String, words: Int, useStyle: Bool, useMaster: Bool, assignment: String = "", research: Bool = false, findCount: Int = 10,
+               notebook: Notebook? = nil, onDone: (@MainActor (ChatMessage?) -> Void)? = nil) {
+        guard let nb = notebook ?? currentNotebook, streaming == nil else { onDone?(nil); return }
         let t = task.trimmed
-        guard !t.isEmpty else { return }
+        guard !t.isEmpty else { onDone?(nil); return }
         let gemsNow = activeGems
         touchNotebook(nb.id)
         runJob(notebookId: nb.id, mode: "write", work: { [unowned self] in
             let r = try self.resolve(nb)
+            var notice: String? = nil
+            var sourceNote = ""
+            if research {
+                var lines: [String] = []
+                let show: @MainActor (String) -> Void = { line in
+                    lines.append(line)
+                    self.streaming = StreamState(notebookId: nb.id, mode: "write", text: lines.joined(separator: "\n\n"))
+                }
+                let summary = try await self.research(notebook: nb, task: t, assignment: assignment, count: findCount, show: show)
+                notice = summary.notice
+                sourceNote = summary.writerNote
+                show("Writing the paper from \(self.loadSources(nb.id).filter { $0.enabled }.count) sources...")
+            }
             let focus = t + "\n" + assignment
             let passages = try await self.retrieve(nb.id, query: focus, k: 90, coverage: false, focusText: focus,
                                                    maxChars: r.provider.isLocal ? 40_000 : 150_000)
             guard !passages.isEmpty else { return (AppStore.noSourcesText, nil) }
             let style = useStyle ? self.styleBlock() : nil
             let system = Prompts.writeSystem(master: useMaster ? self.masterPrompt : nil, style: style, gems: gemsNow, citeStyle: self.citationStyle(for: nb))
-            let raw = try await self.streamCollect(r, system: system, messages: [LLMMessage(role: "user", content: Prompts.writeUser(task: t, words: words, passages: passages, assignment: assignment))],
-                                                   maxTokens: max(3000, min(16000, words * 4)), notebookId: nb.id, mode: "write")
+            let raw = try await self.streamCollect(r, system: system, messages: [LLMMessage(role: "user", content: Prompts.writeUser(task: t, words: words, passages: passages, assignment: assignment, sourceNote: sourceNote))],
+                                                   maxTokens: max(8000, min(32000, words * 12)), notebookId: nb.id, mode: "write")
             let (answer, report) = Verifier.verify(raw: raw, passages: passages)
             var score: StyleScore? = nil
             if useStyle, let am = self.authorMetrics {
@@ -632,10 +660,12 @@ final class AppStore: ObservableObject {
             let refs = self.buildReferences(report: report, passages: passages, notebookId: nb.id)
             let allRefs = await self.completeReferences(refs, answer: answer, notebookId: nb.id, context: t + "\n" + assignment)
             return (answer, AnswerMeta(passages: passages, report: report, provider: r.provider.name, model: r.model, mode: "write", style: score,
-                                       references: allRefs, citeStyle: refs.0.rawValue))
+                                       references: allRefs, citeStyle: refs.0.rawValue, notice: notice))
         }, completion: { [unowned self] answer, meta in
-            self.writeResults[nb.id] = ChatMessage(id: newID(), notebookId: nb.id, chatId: "", role: "assistant", content: answer, created: Date(), meta: meta)
-        })
+            let m = ChatMessage(id: newID(), notebookId: nb.id, chatId: "", role: "assistant", content: answer, created: Date(), meta: meta)
+            self.writeResults[nb.id] = m
+            onDone?(m)
+        }, failure: { onDone?(nil) })
     }
 
     // MARK: Notes
@@ -949,17 +979,18 @@ final class AppStore: ObservableObject {
         return t.isEmpty ? "OpenBook draft" : String(t.prefix(80))
     }
 
-    func exportDocx(title: String, message: ChatMessage) {
-        exportDocx(title: title, text: Verifier.cleanText(message.content), references: referenceEntries(for: message), heading: referencesHeading(for: message))
+    func exportDocx(title: String, message: ChatMessage, titlePage: TitlePage? = nil) {
+        exportDocx(title: titlePage.map { $0.title.trimmed.isEmpty ? title : $0.title } ?? title, text: Verifier.cleanText(message.content),
+                   references: referenceEntries(for: message), heading: referencesHeading(for: message), titlePage: titlePage)
     }
 
-    func exportDocx(title: String, text: String, references: [String], heading: String = "References") {
+    func exportDocx(title: String, text: String, references: [String], heading: String = "References", titlePage: TitlePage? = nil) {
         let panel = NSSavePanel()
         panel.nameFieldStringValue = fileSafe(title) + ".docx"
         panel.allowedContentTypes = [UTType(filenameExtension: "docx") ?? .data]
         guard panel.runModal() == .OK, let url = panel.url else { return }
         do {
-            try DocxExporter.docx(title: title, body: text, references: references, heading: heading).write(to: url)
+            try DocxExporter.docx(title: title, body: text, references: references, heading: heading, titlePage: titlePage).write(to: url)
             statusMessage = "Saved \(url.lastPathComponent)"
             NSWorkspace.shared.activateFileViewerSelecting([url])
         } catch {
@@ -967,14 +998,15 @@ final class AppStore: ObservableObject {
         }
     }
 
-    func createGoogleDoc(title: String, message: ChatMessage) {
-        createGoogleDoc(title: title, text: Verifier.cleanText(message.content), references: referenceEntries(for: message), heading: referencesHeading(for: message))
+    func createGoogleDoc(title: String, message: ChatMessage, titlePage: TitlePage? = nil) {
+        createGoogleDoc(title: titlePage.map { $0.title.trimmed.isEmpty ? title : $0.title } ?? title, text: Verifier.cleanText(message.content),
+                        references: referenceEntries(for: message), heading: referencesHeading(for: message), titlePage: titlePage)
     }
 
-    func createGoogleDoc(title: String, text: String, references: [String], heading: String = "References") {
+    func createGoogleDoc(title: String, text: String, references: [String], heading: String = "References", titlePage: TitlePage? = nil) {
         let name = fileSafe(title)
         let data: Data
-        do { data = try DocxExporter.docx(title: title, body: text, references: references, heading: heading) } catch {
+        do { data = try DocxExporter.docx(title: title, body: text, references: references, heading: heading, titlePage: titlePage) } catch {
             errorMessage = error.localizedDescription
             return
         }

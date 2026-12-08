@@ -13,6 +13,7 @@ struct SourcesPanel: View {
     @State var dropTarget = false
     @State var showGoogle = false
     @State var showGoogleLink = false
+    @State var showFind = false
 
     var jobs: [IngestJob] { store.ingestJobs.filter { $0.notebookId == notebook.id } }
 
@@ -26,6 +27,7 @@ struct SourcesPanel: View {
                     Button("Files...") { pickFiles() }
                     Button("Web page...") { showURL = true }
                     Button("Paste text...") { showPaste = true }
+                    Button("Find sources online...") { showFind = true }
                     Divider()
                     Button("Google Doc link...") { showGoogleLink = true }
                     Button("Google Docs (signed in)...") { showGoogle = true }
@@ -76,6 +78,7 @@ struct SourcesPanel: View {
         .sheet(item: $editing) { s in SourceMetaSheet(source: s) }
         .sheet(isPresented: $showGoogle) { GoogleDocsSheet() }
         .sheet(isPresented: $showGoogleLink) { GoogleLinkSheet() }
+        .sheet(isPresented: $showFind) { FindSourcesSheet(notebook: notebook) }
     }
 
     func pickFiles() {
