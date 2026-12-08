@@ -223,7 +223,7 @@ extension AppStore {
         let requiredAbstract = res.abstracts.filter { $0.required }
         if !requiredAbstract.isEmpty {
             note += "NOTE ON THE ASSIGNED WORK\nOnly the published abstract is available for: " + requiredAbstract.map { "\($0.byline) \($0.ref.title)" }.joined(separator: "; ")
-                + ". Report only what that abstract and the other passages state about it, and mark each detail the assignment asks for that they do not give as [GAP: ...]."
+                + ". Report only what that abstract and the other passages state about it, and leave out any detail the assignment asks for that they do not give."
         }
         return ResearchSummary(notice: lines.joined(separator: "\n"), writerNote: note)
     }
@@ -265,7 +265,14 @@ extension AppStore {
         return required + picked
     }
 
-    struct Coverage { var enough: Bool; var needed: Int; var missing: [String] }
+    /// Adds the writer's list of requirements it could not support (kept out of the paper itself) to the notice.
+    nonisolated static func withNotes(_ notice: String?, raw: String) -> String? {
+        guard let n = raw.regexGroups("<notes>([\\s\\S]*?)</notes>").first?[1].trimmed, n.count > 4, !n.lowercased().hasPrefix("none") else { return notice }
+        let block = "Not fully supported by the sources, so left out of the text (add a source or detail to cover it):\n" + n
+        return (notice.map { $0 + "\n\n" } ?? "") + block
+    }
+
+    struct Coverage { var enough: Bool; var needed: Int; var missing: [String]; var question: String? }
 
     /// Asks the model whether the user's own sources are enough for the task (every required element supported, enough distinct sources).
     func assessCoverage(notebook nb: Notebook, task: String, assignment: String, passages: [PassageRef]) async -> Coverage? {
@@ -288,6 +295,7 @@ extension AppStore {
         Decide whether these sources alone are enough to write the full piece well: every required element supported with evidence, any specific works the assignment names present in full, and as many distinct scholarly sources as a paper like this needs (a 3-5 page graduate paper usually cites at least 5). Reply in exactly this format:
         ENOUGH: yes or no
         SOURCES NEEDED: number of additional published sources needed (0 if enough)
+        ASK USER: if the task depends on something only the student can supply that is not given anywhere above (for example their approved or chosen topic, their organization, or their own experience), one short question asking for it; otherwise "none"
         MISSING:
         - each specific missing element, topic, or named work, one per line
         """
@@ -304,23 +312,32 @@ extension AppStore {
                 if l.count > 3 && !l.lowercased().hasPrefix("none") { missing.append(String(l.prefix(200))) }
             }
         }
-        return Coverage(enough: enough && missing.count <= 1, needed: needed, missing: Array(missing.prefix(8)))
+        var question: String? = nil
+        if let g = text.regexGroups("(?im)^ASK USER:\\s*(.+)$").first {
+            let q = g[1].trimmed
+            if q.count > 8 && !q.lowercased().hasPrefix("none") { question = q }
+        }
+        return Coverage(enough: enough && missing.count <= 1, needed: needed, missing: Array(missing.prefix(8)), question: question)
     }
 
     /// Uses the notebook's own sources first and searches online only when they fall short (or always, or when asked).
     /// Returns whether new sources were added, plus the notice for the user and a note for the writer.
     func gatherOutsideSources(notebook nb: Notebook, task: String, assignment: String, passages: [PassageRef], force: Bool,
-                              show: @escaping @MainActor (String) -> Void) async throws -> (added: Bool, notice: String?, note: String) {
+                              show: @escaping @MainActor (String) -> Void) async throws -> (added: Bool, notice: String?, note: String, question: String?) {
         let mode = AppStore.researchMode
-        guard force || mode != "off" else { return (false, nil, "") }
+        guard force || mode != "off" else { return (false, nil, "", nil) }
         var searchTask = task
         var count = AppStore.researchCount
         if !force && mode == "auto" && !passages.isEmpty {
             show("Checking whether your sources cover this...")
             if let c = await assessCoverage(notebook: nb, task: task, assignment: assignment, passages: passages) {
+                if let q = c.question {
+                    return (false, nil, "", "Before I write this, I need one thing from you: " + q
+                            + "\n\nReply with it here (or add it to the task or the assignment box), and I'll find sources for it and write the paper.")
+                }
                 if c.enough {
                     show("Your sources cover this. Writing from them...")
-                    return (false, "Your own sources covered this, so no outside sources were added.", "")
+                    return (false, "Your own sources covered this, so no outside sources were added.", "", nil)
                 }
                 show("Your sources don't fully cover this. Missing: " + (c.missing.isEmpty ? "more published sources" : c.missing.joined(separator: "; ")))
                 if !c.missing.isEmpty { searchTask += "\n\nFIND SOURCES FOR THESE GAPS\n" + c.missing.map { "- " + $0 }.joined(separator: "\n") }
@@ -329,7 +346,77 @@ extension AppStore {
         }
         try Task.checkCancellation()
         let summary = try await research(notebook: nb, task: searchTask, assignment: assignment, count: count, show: show)
-        return (true, summary.notice, summary.writerNote)
+        return (true, summary.notice, summary.writerNote, nil)
+    }
+
+    /// Finds the real reference for uploaded files that don't have one yet (for example a textbook PDF), from the publication
+    /// details printed on its opening pages, confirmed with ISBN, DOI, Crossref, or Open Library lookups. Each file is checked once.
+    func identifyMissingReferences(_ nb: Notebook) async {
+        guard let database = db else { return }
+        let pending = loadSources(nb.id).filter { s in
+            s.meta.title.trimmed.isEmpty && !["web", "gdoc", "abstract", "article"].contains(s.kind) && kv("refchecked:" + s.id) != "1"
+        }
+        guard !pending.isEmpty else { return }
+        let r = try? resolve(nb)
+        for s in pending.prefix(6) {
+            setKV("refchecked:" + s.id, "1")
+            let rows = (try? database.query("SELECT text FROM chunks WHERE source_id=? ORDER BY ord LIMIT 6", [.text(s.id)])) ?? []
+            let text = String(rows.map { $0.str("text") }.joined(separator: "\n").prefix(9000))
+            guard text.count > 80 else { continue }
+            var found: RefMeta? = nil
+            if let doi = RefFinder.findDOI(String(text.prefix(4000))), let cr = await RefFinder.crossref(doi: doi), RefFinder.titleCoverage(cr.title, in: text) >= 0.6 {
+                found = cr
+            }
+            var fromPage: RefMeta? = nil
+            if found == nil, let r {
+                let user = """
+                These are the opening pages of a document (title page, copyright page, contents). Copy its publication details exactly as printed. Leave a field empty if it is not printed; never guess.
+                Reply in exactly this format:
+                TYPE: book, article, chapter, or report
+                TITLE: full title including any subtitle
+                AUTHORS: Family, Given; Family, Given (authors or editors as printed)
+                YEAR:
+                PUBLISHER:
+                EDITION:
+                ISBN:
+                DOI:
+
+                OPENING PAGES
+                \(text)
+                """
+                if let raw = try? await LLMClient.complete(provider: r.provider, model: r.model, key: r.key,
+                                                          system: "You copy bibliographic details from a document's title and copyright pages. You never invent details.",
+                                                          messages: [LLMMessage(role: "user", content: user)], maxTokens: 400) {
+                    var f: [String: String] = [:]
+                    for line in Verifier.answerPart(raw).components(separatedBy: .newlines) {
+                        guard let c = line.firstIndex(of: ":") else { continue }
+                        f[String(line[..<c]).trimmed.lowercased()] = String(line[line.index(after: c)...]).trimmed
+                    }
+                    fromPage = RefFinder.verifiedTitlePageRef(f, text: text)
+                }
+            }
+            if found == nil, let isbn = RefFinder.findISBN(text) ?? fromPage?.isbn, var b = await RefFinder.book(isbn: isbn) {
+                // Library records often drop the subtitle or co-authors; the title page is the better source for those.
+                if let p = fromPage {
+                    if p.title.count > b.title.count && Verifier.norm(p.title).hasPrefix(Verifier.norm(b.title)) { b.title = p.title }
+                    if p.authors.count > b.authors.count { b.authors = p.authors }
+                    if b.publisher.isEmpty { b.publisher = p.publisher }
+                    if b.edition.isEmpty { b.edition = p.edition }
+                }
+                found = b
+            }
+            if found == nil, var p = fromPage {
+                if let cr = await RefFinder.crossrefSearch(p.title + " " + (p.authors.first?.family ?? "")).first(where: { RefFinder.titleCoverage(p.title, in: $0.title) >= 0.9 && RefFinder.titleCoverage($0.title, in: p.title) >= 0.9 }) {
+                    if p.year.isEmpty { p.year = cr.year }
+                    if p.doi.isEmpty { p.doi = cr.doi }
+                    if p.publisher.isEmpty { p.publisher = cr.publisher }
+                }
+                found = p
+            }
+            guard let ref = found, !ref.title.isEmpty, let json = JSON.encode(ref) else { continue }
+            try? database.run("UPDATE sources SET ref=?, doi=?, title=? WHERE id=?", [.text(json), .text(Discover.normDOI(ref.doi)), .text(ref.title), .text(s.id)])
+        }
+        refreshSources()
     }
 
     // MARK: Find sources sheet

@@ -32,7 +32,7 @@ enum Prompts {
     </evidence>
     """
 
-    static func chatSystem(outside: Bool, gems: [Gem] = []) -> String {
+    static func chatSystem(outside: Bool, gems: [Gem] = [], citeStyle: CitationStyle = .apa7) -> String {
         let knowledge = outside
             ? "Base your answer on the passages first. If background knowledge from outside the passages is needed, you may add it, but end every such sentence with [OUTSIDE] and never attach an [S#] marker to it."
             : "Use only information stated in the passages. Do not use outside knowledge, even if you know the answer."
@@ -41,10 +41,12 @@ enum Prompts {
 
         GROUNDING
         - \(knowledge)
-        - If the user asks you to write something (a paper, essay, summary, or section), write it from the passages, following their instructions and any rubric. Where the passages lack something the request needs, write [GAP: what is missing] at that point instead of refusing the whole request.
+        - If the user asks you to write something (a paper, essay, summary, or section), write it from the passages, following their instructions and any rubric. Write a complete text with no placeholders or brackets: where the passages lack something the request needs, leave it out rather than invent it, and list it after </evidence> inside <notes></notes>.
         - Only if the passages contain nothing relevant at all, write exactly: "The sources in this OpenBook don't cover this." Then say in one sentence what information is missing. Do not guess.
         - If passages disagree, say so and cite each side.
-        - OpenBook LLM searches published research online (OpenAlex, Europe PMC) and adds what it finds to the passages, so never say you cannot search the internet or retrieve sources. If something is still missing, mark it [GAP: ...] and, at most once, suggest adding the specific PDF to Sources.
+        - Citation style: \(citeStyle.label). Whenever you use information from a passage, give the in-text citation using the exact "Cite as" text from its passage header, then the passage marker, before the period. Example: Burnout costs rose (Han et al., 2019) [S3]. Never use a passage marker alone.
+        - When asked to write a paper, essay, or section, output only that text: no preamble, no notes about the sources or this app, no title page, and no reference list (the app adds the references). Put section headings on their own line starting with "# ".
+        - OpenBook LLM searches published research online (OpenAlex, Europe PMC) and adds what it finds to the passages, so never say you cannot search the internet or retrieve sources. If something is still missing, leave it out of the text and list it inside <notes></notes>.
         - Be precise and concise. Use plain paragraphs; use "-" bullets only for lists. No headings unless a gem asks for them.
         \(gemsBlock(gems).map { "\n" + $0 } ?? "")
         \(evidenceRules)
@@ -70,9 +72,10 @@ enum Prompts {
         - Write only from the numbered source passages in the user message. Do not add facts, findings, numbers, or sources from memory.
         - Citation style: \(citeStyle.label). Cite every source with the exact "Cite as" text given in its passage header, then add the passage marker right after it, before the period. Example: Burnout costs rose (Han et al., 2019) [S3].
         - Never cite a file name. Never invent authors, years, or page numbers. For a direct quotation, add the page number from the passage header when there is one.
-        - Where the sources do not support something the task asks for, write [GAP: what is missing] instead of filling it in.
+        - Write a complete, polished text with no placeholders, brackets, or notes inside it. Where the sources do not support something the task asks for, never invent it: cover what the sources do support and leave the unsupported detail out.
+        - After </evidence>, list inside <notes></notes> each requirement you could not fully support from the passages, one per line, or write none.
         - Passages marked ABSTRACT ONLY hold only a work's published abstract. Cite those works only for what the abstract states; never describe their methods, samples, or results beyond it.
-        - Write as the author of the paper. Never mention this app, the passages, files, abstracts being the only text available, or what was or wasn't supplied; inside the text, mark missing information only with [GAP: ...].
+        - Write as the author of the paper. Never mention this app, the passages, files, abstracts being the only text available, or what was or wasn't supplied.
         - Draw on all the relevant sources, not just one: when several passages from different works bear on a point, synthesize and cite them together.
         - For a formal paper, put each section heading on its own line starting with "# " (APA level 1) and use "## " for any subsections. Do not put a heading on the introduction. Do not write a title, title page, abstract, or reference list; the app adds the title page and the references.
         - Do not write a reference list.

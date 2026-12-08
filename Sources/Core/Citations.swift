@@ -227,7 +227,11 @@ enum CiteFormatter {
 
     // MARK: Reference entries (markdown: *italic*)
 
-    static func reference(_ m: RefMeta, style: CitationStyle, number: Int = 0) -> String {
+    static func reference(_ raw: RefMeta, style: CitationStyle, number: Int = 0) -> String {
+        var m = raw
+        m.title = Discover.decodeXML(m.title)
+        m.container = Discover.decodeXML(m.container)
+        m.publisher = Discover.decodeXML(m.publisher)
         switch style {
         case .apa7: return apa(m)
         case .mla9: return mla(m)
@@ -537,6 +541,35 @@ enum RefFinder {
         r.year = ((d["publish_date"] as? String) ?? "").regexGroups("(\\d{4})").first?[1] ?? ""
         r.isbn = isbn
         r.verifiedBy = "Open Library"
+        return r
+    }
+
+    /// Builds a reference from fields a model read off a document's opening pages, keeping only what is actually printed there.
+    static func verifiedTitlePageRef(_ f: [String: String], text: String) -> RefMeta? {
+        guard let title = f["title"]?.trimmed, title.count > 3, titleCoverage(title, in: text) >= 0.8 else { return nil }
+        let norm = " " + Verifier.norm(text) + " "
+        var r = RefMeta()
+        let t = (f["type"] ?? "").lowercased()
+        r.type = ["book", "article", "chapter", "report"].contains(t) ? t : "book"
+        r.title = title
+        r.authors = (f["authors"] ?? "").components(separatedBy: ";").compactMap { part in
+            let p = part.trimmed
+            guard !p.isEmpty, !p.lowercased().hasPrefix("none") else { return nil }
+            let person: RefPerson
+            if let comma = p.firstIndex(of: ",") {
+                person = RefPerson(family: String(p[..<comma]).trimmed, given: String(p[p.index(after: comma)...]).trimmed)
+            } else {
+                person = splitName(p)
+            }
+            let fam = Verifier.norm(person.family)
+            return !fam.isEmpty && norm.contains(" " + fam + " ") ? person : nil
+        }
+        if let y = f["year"]?.trimmed, y.range(of: "^(1[5-9]|20)\\d{2}$", options: .regularExpression) != nil, text.contains(y) { r.year = y }
+        if let p = f["publisher"]?.trimmed, p.count > 2, !p.lowercased().hasPrefix("none"), titleCoverage(p, in: text) >= 0.7 { r.publisher = p }
+        if let e = f["edition"]?.trimmed, !e.isEmpty, !e.lowercased().hasPrefix("none"), text.lowercased().contains(e.lowercased()) { r.edition = e }
+        if let i = findISBN("ISBN " + (f["isbn"] ?? "")), text.filter({ $0.isNumber || $0 == "X" }).contains(i) { r.isbn = i }
+        if let d = findDOI(f["doi"] ?? ""), text.lowercased().contains(d.lowercased()) { r.doi = d }
+        r.verifiedBy = "title page"
         return r
     }
 

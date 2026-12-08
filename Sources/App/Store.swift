@@ -608,6 +608,7 @@ final class AppStore: ObservableObject {
             var sourceNote = ""
             let long = q.count > 280 || wantsResearch
             let context = q.count > 280 ? q : ((prevUser ?? "") + "\n" + q)
+            if long { await self.identifyMissingReferences(nb) }
             if wantsResearch && q.count < 280 { query = context }
             var passages = try await self.retrieve(nb.id, query: query, k: coverage ? 40 : (long ? 70 : 14), coverage: coverage,
                                                    focusText: long ? context : nil, maxChars: long ? (r.provider.isLocal ? 40_000 : 90_000) : 50_000)
@@ -619,6 +620,7 @@ final class AppStore: ObservableObject {
                     self.streaming = StreamState(notebookId: nb.id, mode: "chat", text: lines.joined(separator: "\n\n"))
                 }
                 let g = try await self.gatherOutsideSources(notebook: nb, task: context, assignment: "", passages: passages, force: askedForSources, show: show)
+                if let question = g.question { return (question, nil) }
                 notice = g.notice
                 sourceNote = g.note
                 if g.added {
@@ -630,13 +632,13 @@ final class AppStore: ObservableObject {
             guard !passages.isEmpty else { return (AppStore.noSourcesText, nil) }
             var msgs = history.map { LLMMessage(role: $0.role, content: $0.role == "assistant" ? Verifier.cleanText($0.content) : $0.content) }
             msgs.append(LLMMessage(role: "user", content: Prompts.chatUser(question: sourceNote.isEmpty ? q : q + "\n\n" + sourceNote, passages: passages)))
-            let raw = try await self.streamCollect(r, system: Prompts.chatSystem(outside: nb.outside, gems: gemsNow), messages: msgs,
+            let raw = try await self.streamCollect(r, system: Prompts.chatSystem(outside: nb.outside, gems: gemsNow, citeStyle: self.citationStyle(for: nb)), messages: msgs,
                                                    maxTokens: (coverage || long) ? 12000 : 3000, notebookId: nb.id, mode: "chat")
             let (answer, report) = Verifier.verify(raw: raw, passages: passages)
             let refs = self.buildReferences(report: report, passages: passages, notebookId: nb.id)
             let allRefs = await self.completeReferences(refs, answer: answer, notebookId: nb.id, context: q)
             return (answer, AnswerMeta(passages: passages, report: report, provider: r.provider.name, model: r.model, mode: "chat", style: nil,
-                                       references: allRefs, citeStyle: refs.0.rawValue, notice: notice))
+                                       references: allRefs, citeStyle: refs.0.rawValue, notice: AppStore.withNotes(notice, raw: raw)))
         }, completion: { [unowned self] answer, meta in
             let m = ChatMessage(id: newID(), notebookId: nb.id, chatId: chatId, role: "assistant", content: answer, created: Date(), meta: meta)
             self.saveMessage(m)
@@ -656,6 +658,7 @@ final class AppStore: ObservableObject {
             var notice: String? = nil
             var sourceNote = ""
             let focus = t + "\n" + assignment
+            await self.identifyMissingReferences(nb)
             var passages = try await self.retrieve(nb.id, query: focus, k: 90, coverage: false, focusText: focus,
                                                    maxChars: r.provider.isLocal ? 40_000 : 150_000)
             if research {
@@ -665,6 +668,7 @@ final class AppStore: ObservableObject {
                     self.streaming = StreamState(notebookId: nb.id, mode: "write", text: lines.joined(separator: "\n\n"))
                 }
                 let g = try await self.gatherOutsideSources(notebook: nb, task: t, assignment: assignment, passages: passages, force: false, show: show)
+                if let question = g.question { return (question, nil) }
                 notice = g.notice
                 sourceNote = g.note
                 if g.added {
@@ -686,7 +690,7 @@ final class AppStore: ObservableObject {
             let refs = self.buildReferences(report: report, passages: passages, notebookId: nb.id)
             let allRefs = await self.completeReferences(refs, answer: answer, notebookId: nb.id, context: t + "\n" + assignment)
             return (answer, AnswerMeta(passages: passages, report: report, provider: r.provider.name, model: r.model, mode: "write", style: score,
-                                       references: allRefs, citeStyle: refs.0.rawValue, notice: notice))
+                                       references: allRefs, citeStyle: refs.0.rawValue, notice: AppStore.withNotes(notice, raw: raw)))
         }, completion: { [unowned self] answer, meta in
             let m = ChatMessage(id: newID(), notebookId: nb.id, chatId: "", role: "assistant", content: answer, created: Date(), meta: meta)
             self.writeResults[nb.id] = m

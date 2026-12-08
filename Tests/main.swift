@@ -231,7 +231,7 @@ check("finds author-date citations in a draft", cited.contains { $0.surname == "
 let unknown = PassageRef(label: "S1", sourceId: "x", sourceTitle: "Course reader", page: 2, text: "t", citeAs: nil)
 check("unreferenced sources ask for the printed author or [CITE NEEDED]", Prompts.passageBlock([unknown]).contains("[CITE NEEDED]"))
 check("assignment instructions reach the writer", Prompts.writeUser(task: "Write", words: 300, passages: [unknown], assignment: "Rubric: address the sample.").contains("ASSIGNMENT INSTRUCTIONS AND RUBRIC"))
-check("chat writes partial drafts instead of refusing", Prompts.chatSystem(outside: false).contains("[GAP: what is missing]"))
+check("chat writes partial drafts instead of refusing", Prompts.chatSystem(outside: false).contains("leave it out rather than invent it") && Prompts.chatSystem(outside: false).contains("<notes>"))
 
 // Finding sources online (offline checks with recorded index records)
 let inv: [String: Any] = ["Leadership": [0], "training": [1], "improves": [2], "competencies": [3], "and": [4], "public": [5], "health": [6]]
@@ -264,6 +264,12 @@ check("junk titles skipped", Discover.isJunkTitle("Erratum to: leadership traini
 let jats = "<article><front><abstract><p>Short abstract &amp; aims.</p></abstract></front><body><sec><title>Methods</title><p>We surveyed 94 staff <xref ref-type=\"bibr\" rid=\"r1\">[1]</xref>.</p><table><tr><td>99</td></tr></table></sec></body><back><ref-list><ref>Smith 2001</ref></ref-list></back></article>"
 let jt = Discover.jatsText(jats) ?? ""
 check("PubMed Central XML to text", jt.contains("Abstract. Short abstract & aims.") && jt.contains("Methods") && jt.contains("We surveyed 94 staff.") && !jt.contains("99") && !jt.contains("Smith 2001"), jt)
+let tpText = "PUBLIC POLICY Origins, Practice, and Analysis Kimberly Martin | Keith E. Lee Jr | John Powell Hall Published by: University of North Georgia Press ISBN: 978-1-940771-83-0"
+let tpRef = RefFinder.verifiedTitlePageRef(["type": "book", "title": "Public Policy: Origins, Practice, and Analysis", "authors": "Martin, Kimberly; Lee, Keith E., Jr.; Hall, John Powell; Smith, Invented", "year": "2019", "publisher": "University of North Georgia Press", "isbn": "9781940771830"], text: tpText)
+check("title-page reference keeps only what is printed", tpRef?.authors.map { $0.family } == ["Martin", "Lee", "Hall"] && tpRef?.year == "" && tpRef?.publisher == "University of North Georgia Press" && tpRef?.isbn == "9781940771830", "\(tpRef?.authors.map { $0.family } ?? []) year '\(tpRef?.year ?? "nil")'")
+check("title-page reference rejects a title not on the page", RefFinder.verifiedTitlePageRef(["title": "Advanced Quantum Gardening"], text: tpText) == nil)
+check("HTML codes removed from references", { var m = RefMeta(); m.type = "article"; m.title = "Policy"; m.authors = [RefPerson(family: "Gilson", given: "Lucy")]; m.year = "2016"; m.container = "Health Systems &amp; Reform"; return CiteFormatter.reference(m, style: .apa7) }().contains("Health Systems & Reform"))
+check("chat answers use APA in-text citations", Prompts.chatSystem(outside: false, citeStyle: .apa7).contains("Never use a passage marker alone"))
 check("chat requests for outside sources are recognized", Discover.asksForSources("find ouside sources out there in the internet to fill gaps") && Discover.asksForSources("Add 3 more references please") && !Discover.asksForSources("What does chapter 2 say about agenda setting?"))
 check("search queries from a model reply", Discover.parseQueries("1. public health leadership training\n- competency based evaluation\nQueries:\n\"Kansas Public Health Leadership Institute\"") == ["public health leadership training", "competency based evaluation", "Kansas Public Health Leadership Institute"])
 let lq = Discover.localQueries(task: task, assignment: "")

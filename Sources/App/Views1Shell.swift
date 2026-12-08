@@ -167,9 +167,19 @@ func renderAnswer(_ text: String, report: VerificationReport?) -> AttributedStri
         let len = plain.distance(from: r.lowerBound, to: r.upperBound)
         let a = attr.characters.index(attr.startIndex, offsetBy: lo)
         let b = attr.characters.index(a, offsetBy: len)
-        attr[a..<b].foregroundColor = color
-        attr[a..<b].backgroundColor = color.opacity(0.14)
-        attr[a..<b].font = .system(size: 10.5, weight: .bold, design: .rounded)
+        if label.hasPrefix("GAP") || label == "OUTSIDE" {
+            attr[a..<b].foregroundColor = color
+            attr[a..<b].backgroundColor = color.opacity(0.14)
+            attr[a..<b].font = .system(size: 10.5, weight: .bold, design: .rounded)
+        } else {
+            // Passage markers become small superscript numbers next to the APA citation; the color shows whether the quote checked out.
+            let nums = label.split(whereSeparator: { $0 == "," || $0 == ";" }).map { $0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: "S", with: "") }
+            var rep = AttributedString("\u{2009}" + nums.joined(separator: ","))
+            rep.foregroundColor = color
+            rep.font = .system(size: 8.5, weight: .semibold, design: .rounded)
+            rep.baselineOffset = 5
+            attr.replaceSubrange(a..<b, with: rep)
+        }
     }
     return attr
 }
