@@ -9,8 +9,13 @@ struct ResearchSummary {
 extension AppStore {
     var openAlexKey: String? { Keychain.get("openalex-key") }
 
-    /// "Find more sources online" setting, shared by Chat and Write (on unless switched off).
-    nonisolated static var researchOn: Bool { UserDefaults.standard.object(forKey: "research.on") as? Bool ?? true }
+    /// Outside sources setting shared by Chat and Write: "auto" (search only when your sources aren't enough), "always", or "off".
+    nonisolated static var researchMode: String {
+        if let m = UserDefaults.standard.string(forKey: "research.mode"), ["auto", "always", "off"].contains(m) { return m }
+        if (UserDefaults.standard.object(forKey: "research.on") as? Bool) == false { return "off" }
+        return "auto"
+    }
+    nonisolated static var researchOn: Bool { researchMode != "off" }
     nonisolated static var researchCount: Int { max(2, min(20, (UserDefaults.standard.object(forKey: "research.count") as? Int) ?? 6)) }
 
 
@@ -149,6 +154,8 @@ extension AppStore {
                             }
                             ref = cr
                         }
+                        ref.title = Discover.decodeXML(ref.title)
+                        ref.container = Discover.decodeXML(ref.container)
                         guard let f = await Discover.read(w) else { return (i, nil, ref) }
                         do {
                             try AppStore.storeDocument(f.doc, notebookId: notebookId, origin: f.origin, ref: ref, pdfData: f.pdfData, database: database)
@@ -256,6 +263,73 @@ extension AppStore {
         }
         if picked.isEmpty { return required + Array(pool.prefix(want * 2)) }
         return required + picked
+    }
+
+    struct Coverage { var enough: Bool; var needed: Int; var missing: [String] }
+
+    /// Asks the model whether the user's own sources are enough for the task (every required element supported, enough distinct sources).
+    func assessCoverage(notebook nb: Notebook, task: String, assignment: String, passages: [PassageRef]) async -> Coverage? {
+        guard let r = try? resolve(nb) else { return nil }
+        let trimmed = passages.prefix(36).map { p -> PassageRef in var x = p; x.text = String(p.text.prefix(700)); return x }
+        let titles = Array(Set(passages.map { $0.sourceTitle })).sorted()
+        let user = """
+        SOURCES IN THE NOTEBOOK
+        \(titles.map { "- " + $0 }.joined(separator: "\n"))
+
+        SAMPLE PASSAGES
+        \(Prompts.passageBlock(Array(trimmed)))
+
+        WRITING TASK
+        \(task.prefix(3000))
+
+        ASSIGNMENT INSTRUCTIONS
+        \(assignment.prefix(6000))
+
+        Decide whether these sources alone are enough to write the full piece well: every required element supported with evidence, any specific works the assignment names present in full, and as many distinct scholarly sources as a paper like this needs (a 3-5 page graduate paper usually cites at least 5). Reply in exactly this format:
+        ENOUGH: yes or no
+        SOURCES NEEDED: number of additional published sources needed (0 if enough)
+        MISSING:
+        - each specific missing element, topic, or named work, one per line
+        """
+        guard let raw = try? await LLMClient.complete(provider: r.provider, model: r.model, key: r.key,
+                                                     system: "You check whether a student's sources are sufficient for an assignment. Be strict and brief.",
+                                                     messages: [LLMMessage(role: "user", content: user)], maxTokens: 600) else { return nil }
+        let text = Verifier.answerPart(raw)
+        let enough = text.range(of: "(?i)ENOUGH:\\s*yes", options: .regularExpression) != nil
+        let needed = text.regexGroups("(?i)SOURCES NEEDED:\\s*(\\d+)").first.flatMap { Int($0[1]) } ?? (enough ? 0 : 5)
+        var missing: [String] = []
+        if let m = text.range(of: "MISSING:", options: .caseInsensitive) {
+            for line in text[m.upperBound...].components(separatedBy: .newlines) {
+                let l = line.trimmed.replacingRegex("^[-*\u{2022}]\\s*", with: "")
+                if l.count > 3 && !l.lowercased().hasPrefix("none") { missing.append(String(l.prefix(200))) }
+            }
+        }
+        return Coverage(enough: enough && missing.count <= 1, needed: needed, missing: Array(missing.prefix(8)))
+    }
+
+    /// Uses the notebook's own sources first and searches online only when they fall short (or always, or when asked).
+    /// Returns whether new sources were added, plus the notice for the user and a note for the writer.
+    func gatherOutsideSources(notebook nb: Notebook, task: String, assignment: String, passages: [PassageRef], force: Bool,
+                              show: @escaping @MainActor (String) -> Void) async throws -> (added: Bool, notice: String?, note: String) {
+        let mode = AppStore.researchMode
+        guard force || mode != "off" else { return (false, nil, "") }
+        var searchTask = task
+        var count = AppStore.researchCount
+        if !force && mode == "auto" && !passages.isEmpty {
+            show("Checking whether your sources cover this...")
+            if let c = await assessCoverage(notebook: nb, task: task, assignment: assignment, passages: passages) {
+                if c.enough {
+                    show("Your sources cover this. Writing from them...")
+                    return (false, "Your own sources covered this, so no outside sources were added.", "")
+                }
+                show("Your sources don't fully cover this. Missing: " + (c.missing.isEmpty ? "more published sources" : c.missing.joined(separator: "; ")))
+                if !c.missing.isEmpty { searchTask += "\n\nFIND SOURCES FOR THESE GAPS\n" + c.missing.map { "- " + $0 }.joined(separator: "\n") }
+                count = max(2, min(AppStore.researchCount, max(c.needed, c.missing.count)))
+            }
+        }
+        try Task.checkCancellation()
+        let summary = try await research(notebook: nb, task: searchTask, assignment: assignment, count: count, show: show)
+        return (true, summary.notice, summary.writerNote)
     }
 
     // MARK: Find sources sheet

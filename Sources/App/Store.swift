@@ -598,30 +598,35 @@ final class AppStore: ObservableObject {
         touchNotebook(nb.id)
         let gemsNow = activeGems
         let prevUser = history.last(where: { $0.role == "user" })?.content
-        let wantsResearch = !coverage && AppStore.researchOn && (q.count > 280 || Discover.asksForSources(q))
+        let askedForSources = !coverage && Discover.asksForSources(q)
+        let wantsResearch = askedForSources || (!coverage && AppStore.researchOn && q.count > 280)
         runJob(notebookId: nb.id, mode: "chat", work: { [unowned self] in
             let r = try self.resolve(nb)
             var query = q
             if !coverage, q.count < 80, let prevUser { query = prevUser + " " + q }
             var notice: String? = nil
             var sourceNote = ""
+            let long = q.count > 280 || wantsResearch
+            let context = q.count > 280 ? q : ((prevUser ?? "") + "\n" + q)
+            if wantsResearch && q.count < 280 { query = context }
+            var passages = try await self.retrieve(nb.id, query: query, k: coverage ? 40 : (long ? 70 : 14), coverage: coverage,
+                                                   focusText: long ? context : nil, maxChars: long ? (r.provider.isLocal ? 40_000 : 90_000) : 50_000)
             if wantsResearch {
-                // A writing task or a request for outside sources: find, read, and add published works first.
-                let context = q.count > 280 ? q : ((prevUser ?? "") + "\n" + q)
+                // A writing task (searched only if your sources fall short) or an explicit request for outside sources.
                 var lines: [String] = []
                 let show: @MainActor (String) -> Void = { line in
                     lines.append(line)
                     self.streaming = StreamState(notebookId: nb.id, mode: "chat", text: lines.joined(separator: "\n\n"))
                 }
-                let summary = try await self.research(notebook: nb, task: context, assignment: "", count: AppStore.researchCount, show: show)
-                notice = summary.notice
-                sourceNote = summary.writerNote
-                show("Answering from \(self.loadSources(nb.id).filter { $0.enabled }.count) sources...")
-                if q.count < 280 { query = context }
+                let g = try await self.gatherOutsideSources(notebook: nb, task: context, assignment: "", passages: passages, force: askedForSources, show: show)
+                notice = g.notice
+                sourceNote = g.note
+                if g.added {
+                    show("Answering from \(self.loadSources(nb.id).filter { $0.enabled }.count) sources...")
+                    passages = try await self.retrieve(nb.id, query: query, k: 70, coverage: false, focusText: context,
+                                                       maxChars: r.provider.isLocal ? 40_000 : 90_000)
+                }
             }
-            let long = q.count > 280 || wantsResearch
-            let passages = try await self.retrieve(nb.id, query: query, k: coverage ? 40 : (long ? 70 : 14), coverage: coverage,
-                                                   focusText: long ? q : nil, maxChars: long ? (r.provider.isLocal ? 40_000 : 90_000) : 50_000)
             guard !passages.isEmpty else { return (AppStore.noSourcesText, nil) }
             var msgs = history.map { LLMMessage(role: $0.role, content: $0.role == "assistant" ? Verifier.cleanText($0.content) : $0.content) }
             msgs.append(LLMMessage(role: "user", content: Prompts.chatUser(question: sourceNote.isEmpty ? q : q + "\n\n" + sourceNote, passages: passages)))
@@ -650,20 +655,24 @@ final class AppStore: ObservableObject {
             let r = try self.resolve(nb)
             var notice: String? = nil
             var sourceNote = ""
+            let focus = t + "\n" + assignment
+            var passages = try await self.retrieve(nb.id, query: focus, k: 90, coverage: false, focusText: focus,
+                                                   maxChars: r.provider.isLocal ? 40_000 : 150_000)
             if research {
                 var lines: [String] = []
                 let show: @MainActor (String) -> Void = { line in
                     lines.append(line)
                     self.streaming = StreamState(notebookId: nb.id, mode: "write", text: lines.joined(separator: "\n\n"))
                 }
-                let summary = try await self.research(notebook: nb, task: t, assignment: assignment, count: findCount, show: show)
-                notice = summary.notice
-                sourceNote = summary.writerNote
-                show("Writing the paper from \(self.loadSources(nb.id).filter { $0.enabled }.count) sources...")
+                let g = try await self.gatherOutsideSources(notebook: nb, task: t, assignment: assignment, passages: passages, force: false, show: show)
+                notice = g.notice
+                sourceNote = g.note
+                if g.added {
+                    show("Writing the paper from \(self.loadSources(nb.id).filter { $0.enabled }.count) sources...")
+                    passages = try await self.retrieve(nb.id, query: focus, k: 90, coverage: false, focusText: focus,
+                                                       maxChars: r.provider.isLocal ? 40_000 : 150_000)
+                }
             }
-            let focus = t + "\n" + assignment
-            let passages = try await self.retrieve(nb.id, query: focus, k: 90, coverage: false, focusText: focus,
-                                                   maxChars: r.provider.isLocal ? 40_000 : 150_000)
             guard !passages.isEmpty else { return (AppStore.noSourcesText, nil) }
             let style = useStyle ? self.styleBlock() : nil
             let system = Prompts.writeSystem(master: useMaster ? self.masterPrompt : nil, style: style, gems: gemsNow, citeStyle: self.citationStyle(for: nb))

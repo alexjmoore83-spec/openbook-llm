@@ -14,7 +14,7 @@ struct WriteView: View {
     @State var assignment = ""
     @State var showAssignment = false
     @State var assignmentLoaded = false
-    @AppStorage("research.on") var research = true
+    @AppStorage("research.mode") var researchMode = "auto"
     @AppStorage("research.count") var findCount = 6
     @State var showFind = false
     @State var showTitlePage = false
@@ -77,9 +77,14 @@ struct WriteView: View {
                     }
                 }
                 HStack(spacing: 10) {
-                    Toggle("Find more sources online first", isOn: $research)
-                        .help("Searches OpenAlex and Europe PMC for published research on this task, reads open-access full text (or the published abstract), adds them to Sources, then writes. Sources are never invented.")
-                    if research {
+                    Picker("Outside sources", selection: $researchMode) {
+                        Text("When my sources aren't enough").tag("auto")
+                        Text("Always search online").tag("always")
+                        Text("Only my sources").tag("off")
+                    }
+                    .fixedSize()
+                    .help("OpenBook writes from your sources first. If they don't cover the assignment, it searches OpenAlex and Europe PMC for published research, reads it (full text when open access, otherwise the abstract), adds it to Sources, and cites it. Sources are never invented.")
+                    if researchMode != "off" {
                         Stepper("up to \(findCount) new", value: $findCount, in: 2...20).fixedSize()
                     }
                     Spacer()
@@ -107,7 +112,7 @@ struct WriteView: View {
                     Button("Write draft") {
                         store.saveAssignment(notebook.id, assignment)
                         store.write(task: task, words: words, useStyle: useStyle && !store.styleSamples.isEmpty, useMaster: useMaster, assignment: assignment,
-                                    research: research, findCount: findCount)
+                                    research: researchMode != "off", findCount: findCount)
                     }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.return, modifiers: .command)
