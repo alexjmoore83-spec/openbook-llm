@@ -389,6 +389,12 @@ enum Discover {
         return scored.filter { $0.readable }.sorted { $0.score > $1.score }
     }
 
+    /// A chat message asking for outside sources ("find sources on the internet", "add references").
+    static func asksForSources(_ q: String) -> Bool {
+        let p = "(?i)\\b(find|search|look\\s+up|look\\s+for|get|add|pull|need|use)\\b.{0,50}\\b(sources?|references?|citations?|articles?|studies|literature|research|internet|online|web|journals?)\\b"
+        return q.range(of: p, options: .regularExpression) != nil
+    }
+
     // MARK: Queries
 
     static let genericWords: Set<String> = ["write", "paper", "essay", "word", "words", "apa", "edition", "style", "citation", "citations", "reference", "references",

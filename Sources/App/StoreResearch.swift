@@ -9,6 +9,11 @@ struct ResearchSummary {
 extension AppStore {
     var openAlexKey: String? { Keychain.get("openalex-key") }
 
+    /// "Find more sources online" setting, shared by Chat and Write (on unless switched off).
+    nonisolated static var researchOn: Bool { UserDefaults.standard.object(forKey: "research.on") as? Bool ?? true }
+    nonisolated static var researchCount: Int { max(2, min(20, (UserDefaults.standard.object(forKey: "research.count") as? Int) ?? 6)) }
+
+
     // MARK: Storage
 
     nonisolated static func removeAbstractCopies(doi: String, notebookId: String, keep: String, database: Database) throws {

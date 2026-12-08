@@ -264,6 +264,7 @@ check("junk titles skipped", Discover.isJunkTitle("Erratum to: leadership traini
 let jats = "<article><front><abstract><p>Short abstract &amp; aims.</p></abstract></front><body><sec><title>Methods</title><p>We surveyed 94 staff <xref ref-type=\"bibr\" rid=\"r1\">[1]</xref>.</p><table><tr><td>99</td></tr></table></sec></body><back><ref-list><ref>Smith 2001</ref></ref-list></back></article>"
 let jt = Discover.jatsText(jats) ?? ""
 check("PubMed Central XML to text", jt.contains("Abstract. Short abstract & aims.") && jt.contains("Methods") && jt.contains("We surveyed 94 staff.") && !jt.contains("99") && !jt.contains("Smith 2001"), jt)
+check("chat requests for outside sources are recognized", Discover.asksForSources("find ouside sources out there in the internet to fill gaps") && Discover.asksForSources("Add 3 more references please") && !Discover.asksForSources("What does chapter 2 say about agenda setting?"))
 check("search queries from a model reply", Discover.parseQueries("1. public health leadership training\n- competency based evaluation\nQueries:\n\"Kansas Public Health Leadership Institute\"") == ["public health leadership training", "competency based evaluation", "Kansas Public Health Leadership Institute"])
 let lq = Discover.localQueries(task: task, assignment: "")
 check("search queries without a model", lq.contains(where: { $0.contains("Kansas Public Health Leadership Institute") }) && lq.count >= 2, lq.joined(separator: " | "))

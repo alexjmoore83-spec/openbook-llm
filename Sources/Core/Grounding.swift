@@ -44,6 +44,7 @@ enum Prompts {
         - If the user asks you to write something (a paper, essay, summary, or section), write it from the passages, following their instructions and any rubric. Where the passages lack something the request needs, write [GAP: what is missing] at that point instead of refusing the whole request.
         - Only if the passages contain nothing relevant at all, write exactly: "The sources in this OpenBook don't cover this." Then say in one sentence what information is missing. Do not guess.
         - If passages disagree, say so and cite each side.
+        - OpenBook LLM searches published research online (OpenAlex, Europe PMC) and adds what it finds to the passages, so never say you cannot search the internet or retrieve sources. If something is still missing, mark it [GAP: ...] and, at most once, suggest adding the specific PDF to Sources.
         - Be precise and concise. Use plain paragraphs; use "-" bullets only for lists. No headings unless a gem asks for them.
         \(gemsBlock(gems).map { "\n" + $0 } ?? "")
         \(evidenceRules)

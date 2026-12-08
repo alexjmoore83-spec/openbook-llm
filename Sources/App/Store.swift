@@ -598,23 +598,40 @@ final class AppStore: ObservableObject {
         touchNotebook(nb.id)
         let gemsNow = activeGems
         let prevUser = history.last(where: { $0.role == "user" })?.content
+        let wantsResearch = !coverage && AppStore.researchOn && (q.count > 280 || Discover.asksForSources(q))
         runJob(notebookId: nb.id, mode: "chat", work: { [unowned self] in
             let r = try self.resolve(nb)
             var query = q
             if !coverage, q.count < 80, let prevUser { query = prevUser + " " + q }
-            let long = q.count > 280
+            var notice: String? = nil
+            var sourceNote = ""
+            if wantsResearch {
+                // A writing task or a request for outside sources: find, read, and add published works first.
+                let context = q.count > 280 ? q : ((prevUser ?? "") + "\n" + q)
+                var lines: [String] = []
+                let show: @MainActor (String) -> Void = { line in
+                    lines.append(line)
+                    self.streaming = StreamState(notebookId: nb.id, mode: "chat", text: lines.joined(separator: "\n\n"))
+                }
+                let summary = try await self.research(notebook: nb, task: context, assignment: "", count: AppStore.researchCount, show: show)
+                notice = summary.notice
+                sourceNote = summary.writerNote
+                show("Answering from \(self.loadSources(nb.id).filter { $0.enabled }.count) sources...")
+                if q.count < 280 { query = context }
+            }
+            let long = q.count > 280 || wantsResearch
             let passages = try await self.retrieve(nb.id, query: query, k: coverage ? 40 : (long ? 70 : 14), coverage: coverage,
                                                    focusText: long ? q : nil, maxChars: long ? (r.provider.isLocal ? 40_000 : 90_000) : 50_000)
             guard !passages.isEmpty else { return (AppStore.noSourcesText, nil) }
             var msgs = history.map { LLMMessage(role: $0.role, content: $0.role == "assistant" ? Verifier.cleanText($0.content) : $0.content) }
-            msgs.append(LLMMessage(role: "user", content: Prompts.chatUser(question: q, passages: passages)))
+            msgs.append(LLMMessage(role: "user", content: Prompts.chatUser(question: sourceNote.isEmpty ? q : q + "\n\n" + sourceNote, passages: passages)))
             let raw = try await self.streamCollect(r, system: Prompts.chatSystem(outside: nb.outside, gems: gemsNow), messages: msgs,
-                                                   maxTokens: (coverage || q.count > 280) ? 6000 : 3000, notebookId: nb.id, mode: "chat")
+                                                   maxTokens: (coverage || long) ? 12000 : 3000, notebookId: nb.id, mode: "chat")
             let (answer, report) = Verifier.verify(raw: raw, passages: passages)
             let refs = self.buildReferences(report: report, passages: passages, notebookId: nb.id)
             let allRefs = await self.completeReferences(refs, answer: answer, notebookId: nb.id, context: q)
             return (answer, AnswerMeta(passages: passages, report: report, provider: r.provider.name, model: r.model, mode: "chat", style: nil,
-                                       references: allRefs, citeStyle: refs.0.rawValue))
+                                       references: allRefs, citeStyle: refs.0.rawValue, notice: notice))
         }, completion: { [unowned self] answer, meta in
             let m = ChatMessage(id: newID(), notebookId: nb.id, chatId: chatId, role: "assistant", content: answer, created: Date(), meta: meta)
             self.saveMessage(m)
